@@ -22,6 +22,7 @@ function Initialize-AgentSession($Session) {
 function Reset-AgentSession($Session, [string]$File = '') {
     # Starts over in the same object (/clear), or with an earlier session (/resume). Model,
     # mode and the "always" answers stay.
+    Remove-ForgottenSession $Session
     $fresh = New-AgentSession $Session.cwd $Session.model
     foreach ($k in 'mode', 'modeBeforePlan', 'allowed', 'allowedTools', 'showThinking', 'maxTurns', 'trustOnce', 'checkAnswer', 'guard', 'sandbox', 'sandboxWhy') { $fresh[$k] = $Session[$k] }
     foreach ($k in @($fresh.Keys)) { $Session[$k] = $fresh[$k] }
@@ -268,6 +269,25 @@ function Show-AgentStatus($Session) {
     Show-UiStatus $Session (Get-AgentUiInfo $Session)
 }
 
+function Invoke-ForgetCommand($Session) {
+    # /forget: the saved copy of this conversation goes now (the conversation, the transcript of
+    # the closing check, what /undo kept of its requests), and nothing more of it is saved; the
+    # transcript the closing check needs for later requests is removed at the end of the session
+    # (Remove-ForgottenSession). What the model knows of it stays until /clear.
+    $gone = @()
+    if ($Session.file -and [System.IO.File]::Exists($Session.file)) { Remove-Item -Force -LiteralPath $Session.file; $gone += 'the conversation' }
+    if ($Session.hookTranscript -and [System.IO.File]::Exists($Session.hookTranscript)) { Remove-Item -Force -LiteralPath $Session.hookTranscript; $gone += 'the transcript of the closing check' }
+    try { if (Remove-UndoConversation $Session) { $gone += 'what /undo kept of it' } } catch {}
+    $Session.noStore = $true
+    if ($gone.Count -gt 0) { Write-UiNote (Get-UiText 'notes.forgotten' ($gone -join ', ')) 'ok' }
+    else { Write-UiNote (Get-UiText 'notes.forgottenNothing') 'ok' }
+}
+
+function Remove-ForgottenSession($Session) {
+    # At the end of a session after /forget: the transcript the closing check wrote since.
+    if ($Session -and $Session.noStore -and $Session.hookTranscript) { Remove-Item -Force -LiteralPath $Session.hookTranscript -ErrorAction SilentlyContinue }
+}
+
 function Invoke-SlashCommand($Session, [string]$Line) {
     # Returns @{ exit; prompt }: prompt is the text for the model ('' = nothing to send).
     $m = [regex]::Match($Line, '(?s)^/(\S+)\s*(.*)$')
@@ -297,6 +317,7 @@ function Invoke-SlashCommand($Session, [string]$Line) {
         }
         'status' { Show-AgentStatus $Session }
         'undo' { Invoke-UndoCommand $Session }
+        'forget' { Invoke-ForgetCommand $Session }
         'think' {
             $Session.showThinking = -not $Session.showThinking
             $script:Ui.showThinking = $Session.showThinking

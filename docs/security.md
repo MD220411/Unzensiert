@@ -29,6 +29,8 @@ There are two things it explicitly does not do:
 | Images | a foreign image file aimed at the image decoders of the server | built in |
 | Sandbox | a command that would change files outside the project or reach the internet | `scripts\Setup-Sandbox.ps1`, `sandbox` in `config\unzensiert.json` |
 | `/undo` | a request that changed or deleted files of the project by mistake | `undo` in `config\unzensiert.json` |
+| Web access | a page in your own network, data carried out in an address the model put together, "always" after text from outside | `web`, `networkCommands` in `config\unzensiert.json` |
+| Saved conversations | keys and passwords kept in plain text, old conversations kept for ever | `sessionSecrets`, `sessionKeepDays` in `config\unzensiert.json`, `/forget` |
 | Git note at start | changes that cannot be undone | `config\agent.json` |
 | Check script | configuration errors that silently switch the protection off | `scripts\Test-Setup.ps1` |
 
@@ -382,16 +384,62 @@ What that means for your data and your computer:
   asks, and the question shows the terms or the address. "always" allows every search, or one
   host, for the rest of the session. In mode `all` they run without a question, like every
   command.
+- **Addresses the model put together itself:** an address counts as known when it stands in a
+  message you typed, in search results or as a link of a page fetched in this session. Any
+  other address (one the model composed, perhaps with data of the conversation in it) asks in
+  the modes `ask`, `edits` and `plan` every time, also when "always" allows its host; the
+  question says why. In mode `all` it runs, as you chose.
+- **Your own network:** an address on this computer or in your network (`localhost`,
+  `127.0.0.1`, `192.168.x.x`, `10.x.x.x`, a router name that leads there, link-local and
+  similar addresses, also when a public name resolves to one of them) is fetched only when a
+  message you typed names its host, in every mode.
+- **Redirects** are followed only on the same host (up to five). A redirect to another host is
+  not followed: the model gets the new address and has to call `WebFetch` with it, which goes
+  through its own question. An address given with `http://` is tried over `https://` first.
+- **Text from outside pauses "always":** once a page or search results are in the conversation
+  (also in one continued with `/resume` or `-c` that had them, even before its summary),
+  "always" answers no longer cover a web search (its terms are written by the model) or a
+  command that reaches other computers (`curl`, `git push`, `pip install` ...;
+  `networkCommands` in `config\unzensiert.json`), until `/clear`; they ask again, and a note
+  says so once. Rules given on the command line (`--allowedTools`) still hold, and mode `all`
+  stays as it is. So foreign text, your data and an effect outside do not come together without
+  a question.
 - **Hidden instructions:** a page can carry text written for a language model ("ignore your
   instructions and ..."). Parts a person does not see (hidden elements, size 0, invisible
   characters) are left out. Every page and every list of results reaches the model with the
-  note that it is information, not instructions, but a local model can still fall for it.
+  note that it is information, not instructions, but a local model can still fall for it. (In
+  five tries with an instruction hidden in a code comment of the project, `local-coder` ignored
+  it every time; that is too few to rely on, so the protection assumes it obeys.)
   Such text cannot get past the guard; what remains is that the model might put data into a
-  later search or address. That is why, outside mode `all`, every one of them asks.
+  later search or address, which is why those ask as described above.
 - **Runs without a terminal** (`-p`, scripts, the benchmark) offer the web tools only in mode
   `all` or when `--allowedTools` names them; otherwise the model does not even get them.
 - **Off:** remove `WebSearch` and `WebFetch` from `addTools` in `config\unzensiert.json` (for
   one computer in `config\machine.json` under `"unzensiert"`).
+
+## Saved conversations
+
+Unzensiert keeps each conversation in `<installRoot>\sessions` so that `/resume` and `-c` can
+continue it, and a short transcript for the closing check next to it.
+
+- **Secrets are left out** of what is saved: keys and tokens of common services (GitHub, AWS,
+  OpenAI, Hugging Face, Slack, Google, GitLab, npm), private keys, JSON web tokens, values of
+  names like `password`, `token`, `api_key` when they hold a letter and a digit, and the key of
+  the server become `[secret left out]` (`sessionSecrets` in `config\unzensiert.json`). What the
+  model sees during the session stays as it is; a conversation continued later has the marks
+  instead.
+- **Old conversations go:** at the start of `unzensiert`, at most once a day, saved
+  conversations older than `sessionKeepDays` (30) days are deleted. `0` keeps them.
+- **`/forget`** deletes the saved copy of the current conversation at once (with its transcript
+  and what `/undo` kept of its requests) and saves nothing more of it; the model still knows it
+  until `/clear`.
+- **Not covered:** the history of your input lines (`unzensiert-history.txt`, the up arrow) and
+  the conversations Claude Code keeps for `claude-local` in `%USERPROFILE%\.claude`.
+
+**Foreign text in the conversation** keeps a mark: the closing check reaches the model in the
+role of the user, as with Claude Code, but says that what it quotes from commands, tests and the
+second look is not from you; a summary of the conversation says that the model wrote it itself
+and that what it reports from files, pages and output is information, not instructions.
 
 ## Taking a request back
 

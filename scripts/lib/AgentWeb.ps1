@@ -39,6 +39,95 @@ function Get-WebHost([string]$Url) {
     return ([System.Uri]$u).Host.ToLowerInvariant()
 }
 
+# --- which addresses the model may use (docs\security.md, "Web access") ------------------------------
+# An address is known when it stands in a message of the user, in search results or as a link of a
+# page fetched in this session; one the model put together itself may carry data out, so it asks
+# (lib\AgentLoop.ps1, Get-CallDecision). Addresses in the user's own network or on this computer
+# are fetched only when the user names their host.
+
+function Get-WebUrlKey([string]$Url) {
+    # The form under which an address is remembered: full address without the part after #.
+    $u = ConvertTo-WebUrl $Url
+    if (-not $u) { return '' }
+    $cut = $u.IndexOf('#')
+    if ($cut -ge 0) { $u = $u.Substring(0, $cut) }
+    return $u
+}
+
+function Add-WebSeen($Session, [string]$Text) {
+    # Every http(s) address in $Text becomes known for the session.
+    if (-not $Text) { return }
+    if ($null -eq $Session.webSeen) { $Session.webSeen = New-Object 'System.Collections.Generic.HashSet[string]' }
+    foreach ($m in [regex]::Matches($Text, 'https?://[^\s<>"''`\)\]\}|]+')) {
+        $key = Get-WebUrlKey ($m.Value.TrimEnd('.', ',', ';', ':', '!', '?', '*'))
+        if ($key) { $null = $Session.webSeen.Add($key) }
+    }
+}
+
+function Add-WebUserText($Session, [string]$Text) {
+    # A message the user typed: its addresses are known, and the hosts it names may be in the
+    # user's own network.
+    if (-not $Text) { return }
+    if ($null -eq $Session.webUserText) { $Session.webUserText = '' }
+    $Session.webUserText += "`n" + $Text
+    Add-WebSeen $Session $Text
+}
+
+function Test-WebAddressKnown($Session, [string]$Url) {
+    # True if the address came from the user, search results or a page of this session (a slash
+    # at the end does not count).
+    $key = Get-WebUrlKey $Url
+    if (-not $key -or $null -eq $Session.webSeen) { return $false }
+    if ($Session.webSeen.Contains($key)) { return $true }
+    if ($key.EndsWith('/')) { return $Session.webSeen.Contains($key.TrimEnd('/')) }
+    return $Session.webSeen.Contains($key + '/')
+}
+
+function Test-WebAddressLocal([System.Net.IPAddress]$Ip) {
+    # True for this computer, the own network, link-local, shared and special addresses.
+    if ($Ip.IsIPv4MappedToIPv6) { $Ip = $Ip.MapToIPv4() }
+    if ([System.Net.IPAddress]::IsLoopback($Ip)) { return $true }
+    $b = $Ip.GetAddressBytes()
+    if ($Ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        if ($b[0] -eq 0 -or $b[0] -eq 10 -or $b[0] -eq 127 -or $b[0] -ge 224) { return $true }
+        if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return $true }
+        if ($b[0] -eq 169 -and $b[1] -eq 254) { return $true }
+        if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $true }
+        if ($b[0] -eq 192 -and $b[1] -eq 168) { return $true }
+        if ($b[0] -eq 198 -and ($b[1] -eq 18 -or $b[1] -eq 19)) { return $true }
+        return $false
+    }
+    if ($Ip.Equals([System.Net.IPAddress]::IPv6None) -or $Ip.IsIPv6LinkLocal -or $Ip.IsIPv6SiteLocal -or $Ip.IsIPv6Multicast) { return $true }
+    if (($b[0] -band 0xFE) -eq 0xFC) { return $true }
+    return $false
+}
+
+function Get-WebLocalHost([string]$Url) {
+    # The host of the address when it lies on this computer or in the own network (by name or by
+    # what the name resolves to), else ''. A name that does not resolve is left to the request.
+    $u = ConvertTo-WebUrl $Url
+    if (-not $u) { return '' }
+    $hostName = ([System.Uri]$u).Host.Trim('[', ']').ToLowerInvariant()
+    if ($hostName -eq 'localhost' -or $hostName.EndsWith('.localhost')) { return $hostName }
+    $ips = @()
+    $ip = $null
+    if ([System.Net.IPAddress]::TryParse($hostName, [ref]$ip)) { $ips = @($ip) }
+    else { try { $ips = @([System.Net.Dns]::GetHostAddresses($hostName)) } catch { return '' } }
+    foreach ($i in $ips) { if (Test-WebAddressLocal $i) { return $hostName } }
+    return ''
+}
+
+function Test-WebHostNamed($Session, [string]$HostName) {
+    # True if a message the user typed names this host as a whole (10.0.0.1 is not named by
+    # 10.0.0.10, box not by fritz.box).
+    if (-not $HostName -or -not $Session.webUserText) { return $false }
+    # a port or a path may follow (127.0.0.1:8080, fritz.box/), a dot only at the end of a sentence
+    $h = [regex]::Escape($HostName)
+    $pattern = '(?<![A-Za-z0-9.-])' + $h + '(?![A-Za-z0-9-]|\.[A-Za-z0-9])'
+    if ($HostName.Contains(':')) { $pattern = '\[' + $h + '\]|(?<![A-Za-z0-9.:-])' + $h + '(?![A-Za-z0-9.:-])' }
+    return [regex]::IsMatch([string]$Session.webUserText, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+}
+
 function Resolve-WebUrl([string]$Base, [string]$Href) {
     # A link of a page as a full address; '' when it cannot be resolved.
     try { return (New-Object System.Uri((New-Object System.Uri($Base)), $Href)).AbsoluteUri } catch { return '' }
@@ -74,19 +163,21 @@ function Find-WebException($ErrorRecord) {
     return $null
 }
 
-function Invoke-WebText([string]$Url, [string]$PostBody = '', [scriptblock]$ShouldStop = $null) {
+function Invoke-WebText([string]$Url, [string]$PostBody = '', [scriptblock]$ShouldStop = $null, [switch]$NoRedirect) {
     # One request, GET or (with $PostBody) POST of a form. Esc stops it while it waits.
-    # Returns @{ ok; status; desc; type; text; url (after redirects); cut; error; userStop }.
+    # Returns @{ ok; status; desc; type; text; url (after redirects); cut; error; userStop;
+    # location }. -NoRedirect: a redirect is not followed, its target comes back in location
+    # (WebFetch checks each one like a new address).
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
     $limitMs = [int](Get-WebSetting 'timeoutSeconds' 20) * 1000
     $maxBytes = [long](Get-WebSetting 'maxBytes' 5000000)
-    $result = @{ ok = $false; status = 0; desc = ''; type = ''; text = ''; url = $Url; cut = $false; error = ''; userStop = $false }
+    $result = @{ ok = $false; status = 0; desc = ''; type = ''; text = ''; url = $Url; cut = $false; error = ''; userStop = $false; location = '' }
     $req = [System.Net.HttpWebRequest]::Create($Url)
     $req.UserAgent = "Unzensiert/$(Get-ProgramVersion) (local coding agent)"
     $req.Accept = 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5'
     $req.Timeout = $limitMs
     $req.ReadWriteTimeout = $limitMs
-    $req.AllowAutoRedirect = $true
+    $req.AllowAutoRedirect = -not $NoRedirect
     $req.MaximumAutomaticRedirections = 5
     $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -122,6 +213,10 @@ function Invoke-WebText([string]$Url, [string]$PostBody = '', [scriptblock]$Shou
         $result.desc = [string]$resp.StatusDescription
         $result.type = [string]$resp.ContentType
         $result.url = [string]$resp.ResponseUri
+        if ($result.status -ge 300 -and $result.status -lt 400 -and $resp.Headers['Location']) {
+            $result.location = Resolve-WebUrl $result.url ([string]$resp.Headers['Location'])
+            return $result
+        }
         $stream = $resp.GetResponseStream()
         $ms = New-Object System.IO.MemoryStream
         $buffer = New-Object byte[] 65536
@@ -365,6 +460,9 @@ function Invoke-ToolWebSearch($Session, $A, [scriptblock]$ShouldStop) {
         return (New-ToolResult "The answer of $name could not be read: $($_.Exception.Message)" $true)
     }
     if ($found.Count -gt $max) { $found = $found[0..($max - 1)] }
+    # the addresses of the results are known now; and foreign text has entered the conversation
+    foreach ($f in $found) { Add-WebSeen $Session ([string]$f.url) }
+    if ($found.Count -gt 0) { Set-SessionUntrusted $Session 'search results' }
     $r = New-ToolResult ''
     $r.info = @{ results = $found; engine = $name }
     if ($found.Count -eq 0) {
@@ -395,8 +493,31 @@ function Invoke-ToolWebFetch($Session, $A, [scriptblock]$ShouldStop) {
     if ($null -eq $Session.webCache) { $Session.webCache = @{} }
     $page = $Session.webCache[$url]
     if (-not $page) {
-        $resp = Invoke-WebText $url '' $ShouldStop
-        if ($resp.userStop) { $r = New-ToolResult 'Stopped by the user.' $true; $r.userStop = $true; return $r }
+        # https first: an address given with http:// is tried over https, and over http only when
+        # https gets no answer at all. A redirect to the same host is followed (up to five); one
+        # to another host is a new address for the model, which goes through its own question.
+        $target = $url
+        $fallback = ''
+        if ($url.StartsWith('http://', [StringComparison]::OrdinalIgnoreCase)) { $target = 'https://' + $url.Substring(7); $fallback = $url }
+        $hops = 0
+        while ($true) {
+            $local = Get-WebLocalHost $target
+            if ($local -and -not (Test-WebHostNamed $Session $local)) {
+                return (New-ToolResult "$target lies on this computer or in the user's own network ($local). WebFetch opens such an address only when the user names it in a message; ask the user if it is needed." $true)
+            }
+            $resp = Invoke-WebText $target '' $ShouldStop -NoRedirect
+            if ($resp.userStop) { $r = New-ToolResult 'Stopped by the user.' $true; $r.userStop = $true; return $r }
+            if ($resp.status -eq 0 -and $fallback) { $target = $fallback; $fallback = ''; continue }
+            $fallback = ''
+            if (-not $resp.location) { break }
+            $next = ConvertTo-WebUrl $resp.location
+            if (-not $next) { return (New-ToolResult "$target sends on to an address that is no web address ($($resp.location))." $true) }
+            if (([System.Uri]$next).Host -ieq ([System.Uri]$target).Host -and $hops -lt 5) { $hops++; $target = $next; continue }
+            Add-WebSeen $Session $next
+            $r = New-ToolResult "$target sends on to $next (HTTP $($resp.status)). That is another host: call WebFetch with this address if you want to follow it."
+            $r.info = @{ title = ''; from = 0; to = 0; total = 0; redirect = $next }
+            return $r
+        }
         if (-not $resp.ok) {
             $why = $resp.error
             if (-not $why) { $why = "HTTP $($resp.status) $($resp.desc)".Trim() }
@@ -413,6 +534,9 @@ function Invoke-ToolWebFetch($Session, $A, [scriptblock]$ShouldStop) {
         }
         if ($Session.webCache.Count -ge 10) { $Session.webCache.Clear() }
         $Session.webCache[$url] = $page
+        # its links are known addresses now; and foreign text has entered the conversation
+        Add-WebSeen $Session $page.text
+        Set-SessionUntrusted $Session 'a web page'
     }
     $total = $page.text.Length
     if ($total -eq 0) { return (New-ToolResult "The page $url has no text (it may need scripts to show its content)." $true) }

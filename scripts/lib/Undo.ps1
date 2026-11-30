@@ -200,6 +200,18 @@ function Remove-UndoOld($Session) {
     if ($gone -gt 0) { $null = Invoke-UndoGit $Session @('gc', '--quiet', '--prune=1.hour.ago') }
 }
 
+function Remove-UndoConversation($Session) {
+    # /forget: what /undo kept of this conversation goes (its entry, list and index, with the
+    # requests in them), and undo stops for it. Objects that only it kept go with the next clean-up.
+    $u = $Session.undo
+    if (-not $u -or $u.sid -ne $Session.id) { return $false }
+    if ($u.ready) { $null = Invoke-UndoGit $Session @('update-ref', '-d', "refs/undo/$($u.sid)") }
+    foreach ($f in @($u.index, $u.state)) { Remove-Item -Force -LiteralPath $f -ErrorAction SilentlyContinue }
+    $u.list.Clear()
+    Set-UndoOff $Session 'forgotten'
+    return $true
+}
+
 function Save-UndoTree($Session) {
     # Brings the index of this conversation up to the files of the project folder and returns
     # its tree ('' when undo stopped). New files larger than maxFileMB are left out, and from now

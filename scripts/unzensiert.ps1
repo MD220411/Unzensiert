@@ -87,6 +87,12 @@ $savedEncoding = [Console]::OutputEncoding
 if ($opt.print) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }
 Initialize-AgentUi $interactive ([bool]$cfg.showThinking)
 
+# saved conversations older than sessionKeepDays go, at most once a day (lib\AgentSession.ps1);
+# before the session of this start makes its folder
+$oldSessions = 0
+try { $oldSessions = Remove-OldSessions } catch {}
+if ($oldSessions -gt 0) { Write-LaunchNote (Get-UiText 'notes.oldSessions' $oldSessions ([int]$cfg.sessionKeepDays)) }
+
 # what the folder brings along is only used after a yes (lib\Trust.ps1), and before that nothing
 # of it is read or started
 $cwd = (Get-Location -PSProvider FileSystem).ProviderPath
@@ -190,6 +196,7 @@ if ($script:Ui.on) {
 try {
     Start-AgentRepl $session ($positional -join ' ')
 } finally {
+    Remove-ForgottenSession $session
     $closing = Complete-AgentSession $opt.onExit $sessionModels
     if ($script:Ui.on) {
         Write-UiFarewell $session $sessionStart $closing

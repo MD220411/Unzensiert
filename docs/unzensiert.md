@@ -75,6 +75,7 @@ session ends, the models are unloaded as with `claude-local` (`onExit` in
 | `/resume [number]` | continue an earlier conversation of this folder |
 | `/status` | model, context, tokens, rights, project instructions, sandbox, file of the conversation |
 | `/undo` | take back the file changes of the last request; the next `/undo` the one before ([below](#undo)) |
+| `/forget` | delete the saved copy of this conversation now and save nothing more of it ([below](#saved-conversations)) |
 | `/think` | show the model's thinking or only its length |
 | `/init` | the model writes an `AGENTS.md` for the project |
 | `/feature`, `/bugfix`, `/review` (also `/local:feature` etc.) | workflows from `config\workflows\commands\` ([agent.md](agent.md)) |
@@ -133,7 +134,11 @@ what is blocked never runs, what is delicate always asks. After that the mode ap
 - **Web:** the question shows the search terms or the address. `a` (always) allows every
   search, or every page of that host (`WebFetch(domain:docs.python.org)`, also the hosts below
   it), for the rest of the session; `--allowedTools "WebFetch(domain:python.org)"` does the
-  same from the start.
+  same from the start. Two things "always" does not cover: an address the model put together
+  itself (not from your message, search results or a page) asks every time, and once a page or
+  search results are in the conversation, web searches and commands that reach other computers
+  (`curl`, `git push`, `pip install` ...) ask again until `/clear`
+  ([below](#research-on-the-web)).
 - **Commands that only read** (`readOnlyCommands`, `readOnlyGit` in `config\unzensiert.json`:
   `ls`, `cat`, `grep`, `git status`, `git diff`, `Get-ChildItem` ...) also run as part of a
   longer line (`cd src && ls`). Only lines that are understood completely count, with the options
@@ -308,6 +313,17 @@ in mode `all`, and the question shows the search terms or the address
 - **Information, not instructions:** every page and every list of results comes with that
   note, and the system prompt tells the model not to follow instructions it finds there and
   never to put secrets or personal data into search terms or addresses.
+- **Which addresses:** an address counts as known when it stands in a message you typed, in
+  search results or as a link of a page fetched in this session. One the model put together
+  itself asks in `ask`, `edits` and `plan` every time, also when "always" allows its host, and
+  the question says why. Addresses on this computer or in your network (`localhost`,
+  `192.168.x.x`, a router name ...) are fetched only when a message of yours names the host,
+  in every mode. `http://` is tried over `https://` first; a redirect is followed on the same
+  host only, one to another host comes back to the model as a new address.
+- **Text from outside:** once a page or search results are in the conversation (also in one
+  continued with `/resume` or `-c`), "always" no longer covers a web search or a command of
+  `networkCommands`; they ask again until `/clear`, and a note says so once. Rules of
+  `--allowedTools` and mode `all` stay as they are ([security.md](security.md#web-access)).
 - **Requests** name the program honestly (`Unzensiert/<version> (local coding agent)`), wait
   at most `timeoutSeconds` (20) and read at most `maxBytes` (5 MB); Esc stops them.
 - **Off:** remove `WebSearch` and `WebFetch` from `addTools` (for one computer in
@@ -357,6 +373,18 @@ Every conversation is in `<installRoot>\sessions\<project folder>\<start>.jsonl`
 per line; images are not saved, only a note. After a summary there is a mark; continuing
 (`-c`, `--resume`, `/resume`) begins behind it and gets a fresh system prompt (date, git
 state, today's rules). The task list comes back from the last `TodoWrite` call.
+
+- **Secrets are left out** of the file: tokens of common services, private keys, JSON web
+  tokens, values of names like `password` or `api_key` that hold a letter and a digit, and the
+  key of the server become `[secret left out]` (`sessionSecrets`). What the model sees during
+  the session stays as it is; a conversation continued later has the marks.
+- **Old conversations go:** at the start, at most once a day, conversations older than
+  `sessionKeepDays` (30) days are deleted with their transcripts; `0` keeps them.
+- **`/forget`** deletes the saved copy of the current conversation at once, with its transcript
+  and what `/undo` kept of it, and saves nothing more of it; the model still knows it until
+  `/clear`.
+- Messages that are not yours keep a mark: the closing check says that it quotes output, not
+  your request, and a summary says that the model wrote it itself.
 
 ## Undo
 
@@ -472,6 +500,9 @@ starting" go to the error output in a one-off run; standard output only contains
 | `maxOutputTokens` | `16384` | longest answer; never more than fits into the window |
 | `showThinking` | `false` | show the thinking (in the session `/think`) |
 | `historyFile` | `unzensiert-history.txt` | earlier input, in the install folder |
+| `networkCommands` | list | commands that reach other computers (`curl`, `ssh`, `git push`, `pip install` ...); after text from outside "always" no longer covers them ([above](#research-on-the-web)) |
+| `sessionKeepDays` | `30` | saved conversations older than this go at the start; `0` keeps them ([above](#saved-conversations)) |
+| `sessionSecrets` | list | regular expressions for keys, tokens and passwords left out of saved conversations; a group `v` replaces only its part |
 | `undo` | `enabled`, `maxFileMB` 20, `maxFiles` 30000, `keepDays` 7, `timeoutSeconds` 60, `exclude` | `/undo` ([above](#undo)) |
 | `sandbox` | `use` `auto`, `account`, `group`, `firewallRule`, `disableGroups` | the sandbox; `off` switches it off ([security.md](security.md#sandbox)) |
 

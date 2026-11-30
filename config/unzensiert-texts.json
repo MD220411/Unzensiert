@@ -160,6 +160,7 @@
       "git": "git is not installed",
       "tooMany": "more than {0} new files at once",
       "slow": "keeping the files took longer than {0} s",
+      "forgotten": "it was forgotten with /forget",
       "error": "{0}"
     }
   },
@@ -216,6 +217,10 @@
     "contextFull": "The conversation no longer fits into the context.",
     "noImages": "The model takes no images; they are left out.",
     "answerBroke": "The answer broke off before its end; asking the model once more.",
+    "untrusted": "Text from outside is in the conversation now ({0}): until /clear, \"always\" no longer covers web searches and commands that reach other computers; they ask again.",
+    "forgotten": "Forgotten: {0}. Nothing more of this conversation is saved; the model still knows it until /clear.",
+    "forgottenNothing": "Nothing of this conversation was saved yet; from now on nothing is.",
+    "oldSessions": "{0} saved conversations older than {1} days were deleted (sessionKeepDays in config\\unzensiert.json)",
     "error": "Error: {0}",
     "refused": "{0} calls were refused; the request ends.",
     "repeating": "The model repeats the same call ({0}); the request ends.",
@@ -276,6 +281,7 @@
       ["/resume", "continue an earlier conversation of this folder"],
       ["/status", "model, context, tokens, rights, files"],
       ["/undo", "take back the file changes of the last request (again: the one before)"],
+      ["/forget", "delete the saved copy of this conversation now and save nothing more of it"],
       ["/think", "show or hide the model's thinking"],
       ["/init", "the model writes an AGENTS.md for the project"],
       ["/exit", "quit"]

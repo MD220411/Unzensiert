@@ -15,6 +15,20 @@
   "fileCommands": ["mkdir", "md", "touch", "rm", "del", "erase", "rmdir", "rd", "mv", "move", "cp", "copy", "ren", "rename",
                    "new-item", "ni", "remove-item", "ri", "move-item", "mi", "copy-item", "cpi", "rename-item", "rni"],
   "_fileCommands": "In mode edits these commands count as file changes and run without a question when every target lies inside the project folder (no variables, no redirection). The guard still decides first, for example about deleting the whole project or .git.",
+  "networkCommands": ["curl", "wget", "ssh", "scp", "sftp", "ftp", "rsync", "nc", "ncat", "telnet", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "start-bitstransfer", "gh",
+                      "git push", "git fetch", "git pull", "git clone", "git ls-remote", "git submodule", "npm publish", "npm install", "npm i", "npm ci", "pnpm", "yarn",
+                      "pip install", "pip3 install", "pip download", "uv pip", "cargo publish", "cargo install", "twine", "docker push", "docker pull", "winget", "choco", "scoop"],
+  "_networkCommands": "Commands that reach other computers (lib\\AgentLoop.ps1, Test-NetworkCommand). Once text from outside is in the conversation (a web page, search results), an \"always\" answer no longer covers them, nor a web search, until /clear; a rule of the command line (--allowedTools) still does, and mode all stays as it is. An entry of two words means that subcommand (git push), also behind python -m.",
+  "sessionKeepDays": 30,
+  "_sessionKeepDays": "Saved conversations in <installRoot>\\sessions older than this many days are deleted when unzensiert starts (at most once a day); 0 keeps them. /forget deletes the current one at once.",
+  "sessionSecrets": [
+    "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", "\\bgh[pousr]_[A-Za-z0-9]{36,}", "\\bgithub_pat_[A-Za-z0-9_]{40,}", "\\bsk-[A-Za-z0-9_-]{20,}",
+    "\\bxox[abprs]-[A-Za-z0-9-]{10,}", "\\bAIza[0-9A-Za-z_-]{35}", "\\bhf_[A-Za-z0-9]{30,}", "\\bglpat-[A-Za-z0-9_-]{20,}", "\\bnpm_[A-Za-z0-9]{36}",
+    "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
+    "(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|auth[_-]?key|client[_-]?secret|private[_-]?key)[\\w.-]*\\\\?[\"']?\\s*[:=]\\s*\\\\?[\"']?(?<v>[^\\s\"'\\\\,;()\\[\\]{}<>]{8,})"
+  ],
+  "_sessionSecrets": "Regular expressions (.NET) for keys, tokens and passwords. What they match is replaced by [secret left out] in the saved conversation and in the transcript of the closing check, not in what the model sees during the session. A group named v replaces only its part, and only when it holds a letter and a digit (so token = get_token() stays). The key of the server is always left out.",
 
   "interpreters": ["python", "python3", "py", "pythonw", "node", "nodejs", "deno", "bun", "bash", "sh", "zsh", "dash", "ksh", "fish", "powershell", "pwsh", "cmd", "wscript", "cscript", "perl", "ruby", "php", "lua", "awk", "gawk", "sed", "xargs", "env", "sudo", "nohup", "timeout", "time", "nice", "eval", "exec", "source", "ssh", "npx", "uvx", "pipx", "bunx", "start", "call", "forfiles", "wmic", "mshta", "rundll32", "msbuild", "iex", "invoke-expression", "invoke-command", "icm", "start-process", "saps"],
   "twoWordPrograms": ["git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "poetry", "dotnet", "cargo", "go", "docker", "podman", "winget", "choco", "scoop", "mvn", "gradle", "gh", "conda", "make"],
