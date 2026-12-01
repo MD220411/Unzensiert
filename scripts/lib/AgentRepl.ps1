@@ -288,6 +288,41 @@ function Remove-ForgottenSession($Session) {
     if ($Session -and $Session.noStore -and $Session.hookTranscript) { Remove-Item -Force -LiteralPath $Session.hookTranscript -ErrorAction SilentlyContinue }
 }
 
+function Write-UpdateNote([string]$Text, [string]$Kind = 'dim') {
+    # A line of /update: a note of the terminal look, or a plain line without it.
+    if ($script:Ui.on) { Write-UiNote $Text $Kind } else { [Console]::Out.WriteLine("unzensiert: $Text") }
+}
+
+function Invoke-UpdateCommand($Session) {
+    # /update: looks for a new release now and installs it (lib\Update.ps1, Invoke-UpdateCheck
+    # -Force), also when the automatic updates are off. Returns whether the program files
+    # changed; then the session ends and scripts\unzensiert.ps1 starts the new version with
+    # this conversation ($Session.restartAfterUpdate).
+    Write-UpdateNote (Get-UiText 'notes.updateLooking') 'warn'
+    foreach ($line in @(Invoke-UpdateCheck -Force)) {
+        $text = ([string]$line) -replace '^unzensiert: ', ''
+        if ($text.Trim()) { Write-UpdateNote $text }
+    }
+    if (-not $script:ProgramUpdated) { return $false }
+    $Session.restartAfterUpdate = $true
+    Write-UpdateNote (Get-UiText 'notes.updateRestart') 'ok'
+    return $true
+}
+
+function Get-UpdateRestartArguments($Session, $Options) {
+    # The arguments for the new version after /update: the same conversation (when it was
+    # saved), model, rights and options of this run.
+    $list = @()
+    if (-not $Session.noStore -and $Session.file -and (Test-Path -LiteralPath $Session.file)) { $list += @('--resume', [string]$Session.id) }
+    $list += @('-Model', [string]$Session.model, '--permission-mode', [string]$Session.mode)
+    if ($Options.onExit) { $list += @('-OnExit', [string]$Options.onExit) }
+    if ($Session.trustOnce) { $list += '--trust' }
+    if ([int]$Options.maxTurns -gt 0) { $list += @('--max-turns', [string]$Options.maxTurns) }
+    if (@($Options.allowed).Count -gt 0) { $list += '--allowedTools'; $list += @($Options.allowed | ForEach-Object { [string]$_ }) }
+    # call it with @(...)
+    return $list
+}
+
 function Invoke-SlashCommand($Session, [string]$Line) {
     # Returns @{ exit; prompt }: prompt is the text for the model ('' = nothing to send).
     $m = [regex]::Match($Line, '(?s)^/(\S+)\s*(.*)$')
@@ -324,6 +359,7 @@ function Invoke-SlashCommand($Session, [string]$Line) {
             if ($Session.showThinking) { Write-UiNote (Get-UiText 'notes.thinkingShown') 'ok' } else { Write-UiNote (Get-UiText 'notes.thinkingHidden') 'ok' }
         }
         'init' { $result.prompt = $script:InitPrompt }
+        'update' { if (Invoke-UpdateCommand $Session) { $result.exit = $true } }
         default {
             $commands = Get-AgentCommands
             if ($commands.ContainsKey($name)) { $result.prompt = Expand-AgentCommand $commands[$name] $rest }

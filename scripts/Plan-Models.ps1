@@ -29,6 +29,29 @@ function ConvertTo-Hashtable($Object) {
     return $h
 }
 
+function Measure-ServedPlan([string]$Name, $Plan, [int]$Runs) {
+    # Loads the model with this plan through the server and measures what llama-server reports:
+    # writing (median of $Runs answers after one that warms up; the first answer of a model
+    # just loaded was 4.8 instead of 71 tokens/s, and the expert cache fills while it writes)
+    # and reading (about 26,000 tokens). Writes the plan into machine.json for it; the caller
+    # writes the plan it takes afterwards.
+    Set-MachineModelArgs $Name (ConvertTo-PlanArgs $Plan)
+    Stop-Server
+    try {
+        $null = Start-Server
+        $null = Wait-ModelLoaded $Name
+        $writing = @()
+        for ($i = 0; $i -le [math]::Max(1, $Runs); $i++) { $writing += [double](Measure-Generation $Name).genTps }
+        $sorted = @($writing[1..($writing.Count - 1)] | Sort-Object)
+        $median = $sorted[[int][math]::Floor(($sorted.Count - 1) / 2.0)]
+        if ($sorted.Count % 2 -eq 0) { $median = ($sorted[$sorted.Count / 2 - 1] + $sorted[$sorted.Count / 2]) / 2.0 }
+        $read = Measure-PromptSpeed $Name
+        return [pscustomobject]@{ tg = $median; pp = [double]$read.promptTps }
+    } finally {
+        Stop-Server
+    }
+}
+
 function Write-Plan([string]$Name, $Plan, $Cards, $Model) {
     # One block per model: context, every card with its layers and memory, the host.
     $tps = [math]::Round(1000.0 / [math]::Max(0.001, $Plan.ms), 1)
@@ -39,6 +62,7 @@ function Write-Plan([string]$Name, $Plan, $Cards, $Model) {
     if ($Model.draftMiB -gt 0 -and $Plan.draftIndex -ge 0) { $draftAt = $Plan.draftIndex }
     if ($Plan.fastFirst) { '  device order: fastest card first (it takes the layers whose experts are in main memory)' }
     if ($Plan.ubatch -gt 0) { "  batch size for reading: $($Plan.ubatch)" }
+    if ($Plan.PSObject.Properties['slots'] -and [int]$Plan.slots -gt 1) { "  slots: $($Plan.slots) requests at the same time, one context shared by all" }
     for ($j = $Plan.order.Count - 1; $j -ge 0; $j--) {
         $card = @($Cards | Where-Object { $_.id -eq $Plan.order[$j] })[0]
         $note = ''
@@ -51,6 +75,7 @@ function Write-Plan([string]$Name, $Plan, $Cards, $Model) {
     $hostNote = "$($layout.cpuLayers) layers"
     if (-not $Plan.allOnCards) { $hostNote += ' + output layer' }
     if ($Plan.ncmoe -gt 0) { $hostNote += ", experts of $($Plan.ncmoe) layers" }
+    if ($Plan.PSObject.Properties['moeCacheMiB'] -and $Plan.moeCacheMiB -gt 0) { "  expert cache on the cards: $(Format-GB $Plan.moeCacheMiB) (the processor computes $($Plan.moeCacheShare) of what is not cached)" }
     if ($Plan.mmproj -eq 'cpu') { $hostNote += ', image encoder' }
     '  {0,-7} {1,-30} {2}  {3,8}' -f 'host', 'main memory', $hostNote, (Format-GB (Get-EstimateTotal $Plan.estimate 'Host'))
     $others = @($Plan.candidates | Where-Object { $_.ctx -ne $Plan.ctx } | ForEach-Object { '{0}: {1} t/s' -f $_.ctx, [math]::Round(1000.0 / [math]::Max(0.001, $_.ms), 1) })
@@ -91,7 +116,8 @@ if (-not (Test-Path $server.exe)) { throw 'llama.cpp is not installed (scripts\I
 if (Get-ServerProcess) { 'stopping llama-server, so that the cards are empty ...'; Stop-Server }
 
 # only the cards chosen with /gpu ("devices" in config\machine.json, section server)
-$choice = Resolve-DeviceChoice (Get-UsableDevices (Get-LlamaDevices)) @(Get-DeviceChoice)
+$listed = @(Get-LlamaDevices)
+$choice = Resolve-DeviceChoice (Get-UsableDevices $listed) @(Get-DeviceChoice)
 $devices = @($choice.devices)
 $ramGiB = Get-SystemMemoryGiB
 $hostCap = ($ramGiB - [double]$cfg.ramReserveGiB) * 1024.0
@@ -100,6 +126,11 @@ foreach ($d in $choice.left) { "card $($d.id): $($d.name), not used (chosen with
 if ($choice.missing.Count -gt 0) { Write-Warning "chosen cards not found: $($choice.missing -join ', '); planning for: $(@($devices | ForEach-Object { $_.id }) -join ', ')" }
 if ($devices.Count -eq 0) { 'no graphics card llama.cpp can use: the models run on the processor' }
 "main memory: $ramGiB GB, of which the planner uses at most $(Format-GB $hostCap)"
+# models this run does not plan whose placement names a card that is gone: they load placed by
+# llama.cpp itself (lib\Server.ps1) until they are planned
+$knownIds = @($listed | ForEach-Object { [string]$_.id })
+$stale = @(Get-InstalledModelNames | Where-Object { $targets -notcontains $_ -and @(Get-GoneDevices (Get-ModelProfile $_).args $knownIds).Count -gt 0 })
+if ($stale.Count -gt 0) { "planned for cards that are gone, placed by llama.cpp itself until planned again (-Model <name>): $($stale -join ', ')" }
 $signature = ($devices | ForEach-Object { "$($_.id)=$($_.name)" }) -join ';'
 
 function Get-Cards($Speed, [double]$Reserve) {
@@ -159,6 +190,23 @@ function Invoke-Planning([string]$Name, [double]$Reserve) {
     }
     $plan = New-ModelPlan $info $cards $speed $planCfg $hostCap
     if (-not $plan) { Write-Warning "$Name`: no placement fits into the graphics and main memory of this machine."; return }
+    # Slots: an agent model serves its helpers (second look, tester, attempts) at the same
+    # time, as long as that costs the author neither context nor more than slotSpeedTolerance
+    # of speed (planner.json, agentSlots).
+    $wantSlots = 1
+    if ($cfg.PSObject.Properties['agentSlots'] -and (Get-ModelProfile $Name).role -eq 'agent') { $wantSlots = [int]$cfg.agentSlots }
+    if ($wantSlots -gt 1) {
+        $slotPlans = @()
+        foreach ($s in $wantSlots..2) {
+            $p = New-ModelPlan (Copy-PlannerModelSlots $info $s) $cards $speed $planCfg $hostCap
+            if ($p) { $slotPlans += $p }
+        }
+        $chosen = Select-PlanSlots $plan $slotPlans ([double]$cfg.slotSpeedTolerance)
+        foreach ($p in $slotPlans) { '  {0} slots: context {1}, predicted {2:N1} tokens/s' -f $p.slots, $p.ctx, (1000.0 / [math]::Max(0.001, $p.ms)) }
+        if ($chosen.slots -gt 1) { $info = Copy-PlannerModelSlots $info ([int]$chosen.slots) }
+        $plan = $chosen
+        "  taken: $($plan.slots) slot(s) (one alone: context $($plan.ctx), the most of $wantSlots that keeps it and costs at most $([int](100 * [double]$cfg.slotSpeedTolerance)) % speed)"
+    }
     # Weights in main memory: a larger batch for reading and the fastest card first can make
     # the model much faster in ways the formula above does not know (the cards fetch those
     # weights once per batch, and every token crosses to the processor and back at every
@@ -194,15 +242,44 @@ function Invoke-Planning([string]$Name, [double]$Reserve) {
             "  taken: $($taken.name)"
         }
     }
+    # Experts in main memory: the MoE cache of llama.cpp keeps the experts used most on the
+    # cards. llama-bench has no option for it, so the plan so far and the variant with the
+    # cache are measured through the server, with MTP, as the model runs later (planner.json,
+    # moeCache).
+    $served = $null
+    $cachePlan = New-ExpertCachePlan $info $cards $speed $plan $cfg
+    if ($cachePlan) {
+        $pair = @(
+            [pscustomobject]@{ name = 'as planned'; plan = $plan; tg = 0.0; pp = 0.0 },
+            [pscustomobject]@{ name = "every expert in main memory, $(Format-GB $cachePlan.moeCacheMiB) of them cached on the cards"; plan = $cachePlan; tg = 0.0; pp = 0.0 })
+        "  experts in main memory: measuring $($pair.Count) variants through the server (answers with MTP, reading about 26,000 tokens) ..."
+        foreach ($v in $pair) {
+            try {
+                $m = Measure-ServedPlan $Name $v.plan ([int]$cfg.moeCache.measureRuns)
+                $v.tg = $m.tg
+                $v.pp = $m.pp
+                '    {0}: writing {1:N1}, reading {2:N0} tokens/s' -f $v.name, $v.tg, $v.pp
+            } catch {
+                "    $($v.name): not measured ($($_.Exception.Message))"
+            }
+        }
+        $served = Select-PlanVariant $pair ([double]$cfg.readPerWrittenToken)
+        if ($served) {
+            $plan = $served.plan
+            "  taken: $($served.name)"
+        }
+    }
     $plan | Add-Member -NotePropertyName cacheRamMiB -NotePropertyValue (Get-CacheRamMiB $plan $cfg $hostCap ([int]$server.modelsMax))
     Set-MachineModelArgs $Name (ConvertTo-PlanArgs $plan)
     $record = [ordered]@{
         date = (Get-Date -Format 's'); ctx = $plan.ctx; devices = ($plan.order -join ','); counts = ($plan.counts -join ',')
         ncmoe = $plan.ncmoe; mmproj = $plan.mmproj; allOnCards = $plan.allOnCards; reserveMiB = $Reserve; cacheRamMiB = $plan.cacheRamMiB
-        ubatch = $plan.ubatch; fastFirst = [bool]$plan.fastFirst
+        ubatch = $plan.ubatch; fastFirst = [bool]$plan.fastFirst; slots = [int]$plan.slots
         predictedTokensPerSecond = [math]::Round(1000.0 / [math]::Max(0.001, $plan.ms), 1)
     }
     if ($taken) { $record['variant'] = $taken.name; $record['benchWriting'] = [math]::Round($taken.tg, 1); $record['benchReading'] = [math]::Round($taken.pp, 0) }
+    if ($plan.PSObject.Properties['moeCacheMiB']) { $record['moeCacheMiB'] = [int]$plan.moeCacheMiB }
+    if ($served) { $record['servedWriting'] = [math]::Round($served.tg, 1); $record['servedReading'] = [math]::Round($served.pp, 0) }
     Set-MachineValue 'plans' $Name ([pscustomobject]$record)
     Write-Plan $Name $plan $cards $info
     $script:PlanMade = $true

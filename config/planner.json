@@ -7,6 +7,15 @@
   "mtpReserveMiB": 1408,
   "_mtpReserveMiB": "Extra on the card with the last layers, for models that guess ahead with their MTP layer (spec-type draft-mtp): the draft has a context and compute buffers of its own, which the estimate leaves out. Measured 1375 MiB at 128k context (development machine, 2026-11-17).",
 
+  "mtpSlotMiBPerKEmbd": 88,
+  "_mtpSlotMiBPerKEmbd": "Extra for every slot beyond the first (agentSlots), on every card with layers, for models that guess ahead with MTP: per 1,024 of the model width (n_embd). Measured on the development machine (2026-12-01), slots 1 to 3 with one shared context, minus the state per slot that llama-fit-params already counts: local-coder (5,120) about 440 MiB per slot on the card with the last layers and 275 on the other, local-fast (2,048) 140 to 170. The value fits the larger figure of both models, on every card.",
+
+  "agentSlots": 3,
+  "_agentSlots": "How many requests an agent model serves at the same time (llama-server --parallel): the author and its helpers, such as several reviewers of the second look. All slots share one context (--kv-unified): one request alone has the whole window, and a slot that waits is saved to main memory when another one starts (--cache-idle-slots, needs the cache in main memory). Measured with local-coder on the development machine (2026-12-01): one request alone as fast with 3 slots as with 1 (67 to 70 tokens/s); two requests 102 tokens/s together, four 143. The planner takes fewer slots when more would cost the author context or more than slotSpeedTolerance of speed. 1 = one request at a time.",
+
+  "slotSpeedTolerance": 0.05,
+  "_slotSpeedTolerance": "How much slower (predicted, writing alone) a plan with more slots may be than the plan with one slot: 0.05 = 5 %. The memory of further slots can push layers to a slower card.",
+
   "ramReserveGiB": 6,
   "_ramReserveGiB": "Main memory kept free for Windows and other programs.",
 
@@ -25,6 +34,13 @@
 
   "hostUbatch": 2048,
   "_hostUbatch": "When a plan leaves weights in main memory (experts or layers), the planner also tries this batch size for reading the prompt (ubatch-size and batch-size): the cards then fetch the weights from main memory once per batch instead of once per 512 tokens. Measured with Qwen 3.8 Flash-Next, experts of 36 of 48 layers in main memory (development machine, 2026-11-19): reading 159 tok/s with 512, 398 with 2048. It costs memory on the cards for larger buffers, which the plan accounts for. 0 = never.",
+
+  "moeCache": {
+    "_comment": "When a plan keeps experts of a mixture-of-experts model in main memory, the planner also measures the variant with every expert there and the room this frees on the cards given to the MoE cache of llama.cpp (--moe-cache-mib): the experts used most stay on the cards, of the others the processor computes cpuShare (--moe-cache-cpu-share). llama-bench has no option for it, so both variants are measured through the server, with MTP: measureRuns answers of 400 tokens after one that warms up (median), and reading of about 26,000 tokens. Measured with local-fast on the RTX 5070 Ti alone (development machine, 2026-11-30, six answers each): experts of 24 layers in main memory 83 tok/s writing, 1,660 reading; every expert there and 8,200 MiB of cache with share 0.9 126 and 1,455, with share 0 111 and 1,450. Reports of others go both ways (slower for a model of 256 experts on an 8 GB card), hence the measurement. minMiB: a smaller cache is not tried.",
+    "cpuShare": 0.9,
+    "minMiB": 2048,
+    "measureRuns": 4
+  },
 
   "readPerWrittenToken": 2.2,
   "_readPerWrittenToken": "How the variants of a plan with weights in main memory are compared: seconds per written token plus this many read tokens (1/writing + readPerWrittenToken/reading). In the agent runs of vergleich2 (2026-11-18) the model wrote at about 74 tok/s 86 % of its time and read at about 1,000 tok/s 14 %, that is 2.2 tokens read per token written.",

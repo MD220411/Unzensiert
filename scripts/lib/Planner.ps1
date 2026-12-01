@@ -64,13 +64,15 @@ function ConvertFrom-FitPrint([string[]]$Lines) {
 }
 
 function ConvertFrom-ModelMeta([string[]]$Lines) {
-    # Layers and experts from the verbose output of llama.cpp ("print_info: n_layer_all = 65").
-    $meta = @{ nLayerAll = 0; nExpert = 0; nExpertUsed = 0 }
+    # Layers, experts and the width of the model from the verbose output of llama.cpp
+    # ("print_info: n_layer_all = 65", "print_info: n_embd = 5120").
+    $meta = @{ nLayerAll = 0; nExpert = 0; nExpertUsed = 0; nEmbd = 0 }
     foreach ($line in $Lines) {
         if ($line -match 'print_info: n_layer_all\s*=\s*(\d+)') { $meta.nLayerAll = [int]$Matches[1] }
         elseif ($line -match 'print_info: n_layer\s*=\s*(\d+)' -and $meta.nLayerAll -eq 0) { $meta.nLayerAll = [int]$Matches[1] }
         elseif ($line -match 'print_info: n_expert\s*=\s*(\d+)') { $meta.nExpert = [int]$Matches[1] }
         elseif ($line -match 'print_info: n_expert_used\s*=\s*(\d+)') { $meta.nExpertUsed = [int]$Matches[1] }
+        elseif ($line -match 'print_info: n_embd\s*=\s*(\d+)') { $meta.nEmbd = [int]$Matches[1] }
     }
     return $meta
 }
@@ -97,6 +99,21 @@ function Invoke-FitEstimate($Model, [int]$Ctx, [string[]]$Order, [int[]]$Counts,
         $result = ConvertFrom-FitPrint (Invoke-NativeLines (Get-LlamaTool 'llama-fit-params') $a)
         if (-not $result.ContainsKey('Host')) { throw "llama-fit-params gave no estimate for $($Model.name) ($($a -join ' '))." }
     }
+    if ($Model.PSObject.Properties['slots'] -and [int]$Model.slots -gt 1) {
+        # llama-fit-params knows -np but not --kv-unified: it counts the state of every slot,
+        # but gives each slot a share of the context and so too small compute buffers. With
+        # one shared context a single request may use all of it, so the buffers are those of
+        # one slot (measured 2026-12-01, local-coder: 3 slots -340 MiB per card in the estimate).
+        $one = Invoke-FitEstimate (Copy-PlannerModelSlots $Model 1) $Ctx $Order $Counts $Ncmoe
+        $merged = @{}
+        foreach ($id in @($result.Keys)) {
+            $r = $result[$id]
+            $compute = [double]$r.compute
+            if ($one.ContainsKey($id)) { $compute = [math]::Max($compute, [double]$one[$id].compute) }
+            $merged[$id] = [pscustomobject]@{ model = $r.model; context = $r.context; compute = $compute; total = [double]$r.model + [double]$r.context + $compute }
+        }
+        $result = $merged
+    }
     $script:FitCache[$key] = $result
     return $result
 }
@@ -105,10 +122,11 @@ function Get-PlannerModel([string]$Name, $Devices) {
     # What the planner needs to know about a profile: the file, the options that change the
     # memory (taken from the profile, so the plan matches what the server starts), layers,
     # experts, the size of the image encoder, the expert MiB per layer and the MiB the host
-    # always keeps but never reads per token (the token embedding).
+    # always keeps but never reads per token (the token embedding). Planned for one slot; the
+    # slots of a former plan do not count (Copy-PlannerModelSlots).
     $prof = Get-ModelProfile $Name
     $memArgs = @()
-    foreach ($pair in @(@('flash-attn', '-fa'), @('cache-type-k', '-ctk'), @('cache-type-v', '-ctv'), @('parallel', '-np'))) {
+    foreach ($pair in @(@('flash-attn', '-fa'), @('cache-type-k', '-ctk'), @('cache-type-v', '-ctv'))) {
         if ($prof.args.Contains($pair[0])) { $memArgs += @($pair[1], [string]$prof.args[$pair[0]]) }
     }
     $cfg = Get-PlannerConfig
@@ -116,6 +134,7 @@ function Get-PlannerModel([string]$Name, $Devices) {
         name = $Name; file = $prof.path; memArgs = $memArgs
         nLayerAll = 0; nExpert = 0; nExpertUsed = 0; activeFraction = 1.0
         expertMiB = 0.0; hostBaseMiB = 0.0; mmprojMiB = 0.0; mtpMiB = 0.0; draftMiB = 0.0; ubatch = 0
+        nEmbd = 0; slots = 1; mtpSlotMiB = 0.0
     }
     if ($prof.args.Contains('mmproj') -and (Test-Path $prof.args['mmproj'])) {
         $model.mmprojMiB = [math]::Ceiling((Get-Item $prof.args['mmproj']).Length / 1MB) + [double]$cfg.mmprojExtraMiB
@@ -133,6 +152,10 @@ function Get-PlannerModel([string]$Name, $Devices) {
     $model.nLayerAll = $meta.nLayerAll
     $model.nExpert = $meta.nExpert
     $model.nExpertUsed = $meta.nExpertUsed
+    if ($meta.ContainsKey('nEmbd')) { $model.nEmbd = [int]$meta.nEmbd }
+    # every further slot needs memory of its own for guessing ahead, on every card with layers;
+    # it grows with the width of the model (planner.json, mtpSlotMiBPerKEmbd)
+    if ($model.mtpMiB -gt 0 -and $cfg.PSObject.Properties['mtpSlotMiBPerKEmbd']) { $model.mtpSlotMiB = [double]$cfg.mtpSlotMiBPerKEmbd * $model.nEmbd / 1024.0 }
     if ($meta.nExpert -gt 0 -and $meta.nExpertUsed -gt 0) { $model.activeFraction = $meta.nExpertUsed / [double]$meta.nExpert }
     $cards = @($Devices)
     if ($cards.Count -gt 0) {
@@ -219,6 +242,11 @@ function Get-CardNeed($Model, $Estimate, [string[]]$Ids, [int[]]$Counts, [int]$I
     $at = Get-LastCardIndex $Counts
     if ($Model.PSObject.Properties['draftMiB'] -and $Model.draftMiB -gt 0 -and $DraftIndex -ge 0) { $at = $DraftIndex }
     if ($Model.mtpMiB -gt 0 -and $Index -eq $at) { $need += $Model.mtpMiB }
+    # every slot beyond the first guesses ahead with buffers of its own, on every card with
+    # layers (measured 2026-12-01, local-coder on two cards: about 440 and 275 MiB per slot)
+    if ($Model.PSObject.Properties['slots'] -and [int]$Model.slots -gt 1 -and $Model.mtpSlotMiB -gt 0 -and $Counts[$Index] -gt 0) {
+        $need += ([int]$Model.slots - 1) * [double]$Model.mtpSlotMiB
+    }
     return $need
 }
 
@@ -318,11 +346,17 @@ function Select-MmprojDevice($Model, $Cards, $Placement, $Estimate) {
 }
 
 function Get-PlanNeeds($Model, $Plan) {
-    # MiB every card needs for a finished plan, image encoder included (for the report).
+    # MiB every card needs for a finished plan, image encoder and its share of the expert
+    # cache included (for the report).
     $needs = @{}
+    $units = 0
+    foreach ($c in $Plan.counts) { $units += $c }
+    $cache = 0.0
+    if ($Plan.PSObject.Properties['moeCacheMiB'] -and $units -gt 0) { $cache = [double]$Plan.moeCacheMiB }
     for ($j = 0; $j -lt $Plan.order.Count; $j++) {
         $need = Get-CardNeed $Model $Plan.estimate $Plan.order $Plan.counts $j ([int]$Plan.draftIndex)
         if ($Plan.mmproj -eq $Plan.order[$j]) { $need += $Model.mmprojMiB }
+        if ($cache -gt 0) { $need += $cache * $Plan.counts[$j] / $units }
         $needs[$Plan.order[$j]] = $need
     }
     return $needs
@@ -357,8 +391,11 @@ function New-ModelPlan($Model, $Cards, $Speed, $Cfg, [double]$HostCapMiB, [bool]
     if ($Model.PSObject.Properties['draftMiB'] -and $Model.draftMiB -gt 0 -and $plan.draftIndex -ge 0) { $draftDevice = [string]$plan.order[$plan.draftIndex] }
     $ubatch = 0
     if ($Model.PSObject.Properties['ubatch']) { $ubatch = [int]$Model.ubatch }
+    $slots = 1
+    if ($Model.PSObject.Properties['slots']) { $slots = [int]$Model.slots }
     $plan | Add-Member -NotePropertyName draftDevice -NotePropertyValue $draftDevice
     $plan | Add-Member -NotePropertyName ubatch -NotePropertyValue $ubatch
+    $plan | Add-Member -NotePropertyName slots -NotePropertyValue $slots
     $plan | Add-Member -NotePropertyName candidates -NotePropertyValue $found
     return $plan
 }
@@ -377,6 +414,32 @@ function Copy-PlannerModel($Model, [int]$Ubatch) {
     return $copy
 }
 
+function Copy-PlannerModelSlots($Model, [int]$Slots) {
+    # The same model with $Slots slots that share one context (llama-server --parallel and
+    # --kv-unified); 1 = one request at a time, as llama.cpp starts by default here.
+    $copy = $Model.PSObject.Copy()
+    $memArgs = @()
+    for ($i = 0; $i -lt @($Model.memArgs).Count; $i += 2) {
+        if ($Model.memArgs[$i] -ne '-np') { $memArgs += @($Model.memArgs[$i], $Model.memArgs[$i + 1]) }
+    }
+    if ($Slots -gt 1) { $memArgs += @('-np', [string]$Slots) }
+    $copy.memArgs = $memArgs
+    if ($copy.PSObject.Properties['slots']) { $copy.slots = $Slots } else { $copy | Add-Member -NotePropertyName slots -NotePropertyValue $Slots }
+    return $copy
+}
+
+function Select-PlanSlots($Base, $Variants, [double]$Tolerance) {
+    # How many slots an agent model gets: the most of $Variants (plans of the same model with
+    # more slots) that keep the context of $Base (the plan with one slot) and are at most
+    # $Tolerance slower. The author works alone most of the time; helpers must not make it
+    # slower or forgetful. $Base if no variant qualifies.
+    $best = $Base
+    foreach ($v in @($Variants | Where-Object { $_ } | Sort-Object { [int]$_.slots } -Descending)) {
+        if ($v.ctx -ge $Base.ctx -and $v.ms -le $Base.ms * (1.0 + $Tolerance)) { $best = $v; break }
+    }
+    return $best
+}
+
 function Select-PlanVariant($Variants, [double]$ReadPerWritten) {
     # The variant with the least time per written token, counting the tokens read with it:
     # 1/writing + ReadPerWritten/reading (tokens per second as llama-bench measured them).
@@ -388,6 +451,46 @@ function Select-PlanVariant($Variants, [double]$ReadPerWritten) {
         if ($score -lt $bestScore) { $best = $v; $bestScore = $score }
     }
     return $best
+}
+
+function New-ExpertCachePlan($Model, $Cards, $Speed, $Plan, $Cfg) {
+    # The variant of a plan that keeps every expert in main memory and gives the room this
+    # frees on the cards to the MoE cache of llama.cpp (--moe-cache-mib): the experts used
+    # most are kept on the cards, of the others the processor computes a share
+    # (--moe-cache-cpu-share). Same context, batch size and image encoder as $Plan. $null for a
+    # dense model, a plan without experts in main memory, when the layers do not all fit on
+    # the cards, or when less than moeCache.minMiB would be left for the cache. Measured on the
+    # development computer (2026-11-30, local-fast on the RTX 5070 Ti alone): writing 126
+    # instead of 83 tokens/s, reading 1455 instead of 1660 (docs\planner.md).
+    $mc = $null
+    if ($Cfg.PSObject.Properties['moeCache']) { $mc = $Cfg.moeCache }
+    if (-not $mc -or $Model.expertMiB -le 0 -or $Plan.ncmoe -le 0) { return $null }
+    $p = Find-Placement $Model $Cards $Plan.ctx $Model.nLayerAll ([bool]$Plan.fastFirst)
+    if (-not $p.allOnCards) { return $null }
+    $est = Invoke-FitEstimate $Model $Plan.ctx $p.order $p.counts $p.ncmoe
+    $units = 0
+    foreach ($c in $p.counts) { $units += $c }
+    # llama.cpp splits the cache over the cards like the layers, so the fullest card decides
+    $cache = $Model.expertMiB * $Model.nLayerAll
+    for ($j = 0; $j -lt $p.order.Count; $j++) {
+        if ($p.counts[$j] -le 0) { continue }
+        $card = @($Cards | Where-Object { [string]$_.id -eq $p.order[$j] })[0]
+        $room = [double]$card.capMiB - (Get-CardNeed $Model $est $p.order $p.counts $j ([int]$p.draftIndex))
+        if ($Plan.mmproj -eq $p.order[$j]) { $room -= $Model.mmprojMiB }
+        $cache = [math]::Min($cache, $room * $units / $p.counts[$j])
+    }
+    $cache = [math]::Floor($cache / 256.0) * 256
+    if ($cache -lt [double]$mc.minMiB) { return $null }
+    $reads = Get-PlacementReads $Model $p.order $p.counts $p.ncmoe $est
+    $draftDevice = ''
+    if ($Model.PSObject.Properties['draftMiB'] -and $Model.draftMiB -gt 0 -and $p.draftIndex -ge 0) { $draftDevice = [string]$p.order[$p.draftIndex] }
+    return [pscustomobject]@{
+        ctx = $Plan.ctx; order = $p.order; counts = $p.counts; ncmoe = $p.ncmoe; allOnCards = $true
+        fastFirst = $p.fastFirst; draftIndex = $p.draftIndex
+        estimate = $est; reads = $reads; ms = (Get-PlacementMs $reads $Speed); mmproj = $Plan.mmproj
+        draftDevice = $draftDevice; ubatch = $Plan.ubatch; candidates = $Plan.candidates
+        moeCacheMiB = [int]$cache; moeCacheShare = [double]$mc.cpuShare; slots = [int]$Plan.slots
+    }
 }
 
 function Get-CacheRamMiB($Plan, $Cfg, [double]$HostCapMiB, [int]$ModelsMax) {
@@ -404,7 +507,7 @@ function Get-CacheRamMiB($Plan, $Cfg, [double]$HostCapMiB, [int]$ModelsMax) {
 }
 
 # The llama-server options a plan sets besides the context size (ConvertTo-PlanArgs).
-$script:PlanArgKeys = @('fit', 'gpu-layers', 'device', 'tensor-split', 'n-cpu-moe', 'mmproj-device', 'mmproj-offload', 'cache-ram', 'spec-draft-device', 'spec-draft-ngl', 'ubatch-size', 'batch-size')
+$script:PlanArgKeys = @('fit', 'gpu-layers', 'device', 'tensor-split', 'n-cpu-moe', 'mmproj-device', 'mmproj-offload', 'cache-ram', 'spec-draft-device', 'spec-draft-ngl', 'ubatch-size', 'batch-size', 'moe-cache-mib', 'moe-cache-cpu-share', 'parallel', 'kv-unified')
 
 function Get-PlannerTargets {
     # The models Plan-Models.ps1 plans without -Model: every installed agent model, the
@@ -423,6 +526,25 @@ function Test-DeviceSignature([string]$Measured, [string]$Wanted) {
     return $true
 }
 
+function Get-ModelDeviceNames($ModelArgs) {
+    # The cards the options of a model name (--device, --mmproj-device, --spec-draft-device).
+    $named = @()
+    foreach ($key in 'device', 'mmproj-device', 'spec-draft-device') {
+        if ($ModelArgs.Contains($key)) { $named += @(([string]$ModelArgs[$key]) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    }
+    return $named
+}
+
+function Get-GoneDevices($ModelArgs, [string[]]$Known) {
+    # The cards a model names that llama.cpp no longer lists (a card taken out, another
+    # llama.cpp package): llama-server refuses an unknown --device and the model does not load
+    # (measured 2026-11-30). Empty when llama.cpp lists no card at all: that can also be a
+    # failed listing, and taking every model off the cards for it would be worse.
+    $listed = @(@($Known) | Where-Object { $_ })
+    if ($listed.Count -eq 0) { return @() }
+    return @(@(Get-ModelDeviceNames $ModelArgs) | Where-Object { $_ -ne 'none' -and $listed -notcontains $_ } | Select-Object -Unique)
+}
+
 function Limit-ModelDevices($ModelArgs, [string[]]$Ids) {
     # Keeps a model on the chosen cards when the server starts (lib\Server.ps1, /gpu). A
     # placement inside the choice stays. Any other model gets the choice as --device and
@@ -431,10 +553,7 @@ function Limit-ModelDevices($ModelArgs, [string[]]$Ids) {
     # (not an agent model, or planning was stopped). Returns $true if a placement was dropped.
     $chosen = @(@($Ids) | Where-Object { $_ })
     if ($chosen.Count -eq 0) { return $false }
-    $named = @()
-    foreach ($key in 'device', 'mmproj-device', 'spec-draft-device') {
-        if ($ModelArgs.Contains($key)) { $named += @(([string]$ModelArgs[$key]) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-    }
+    $named = @(Get-ModelDeviceNames $ModelArgs)
     if ($ModelArgs.Contains('device') -and @($named | Where-Object { $chosen -notcontains $_ }).Count -eq 0) { return $false }
     $dropped = $false
     foreach ($key in $script:PlanArgKeys) {
@@ -477,6 +596,12 @@ function ConvertTo-PlanArgs($Plan) {
     else { $a['spec-draft-device'] = $null; $a['spec-draft-ngl'] = $null }
     if ($Plan.PSObject.Properties['ubatch'] -and [int]$Plan.ubatch -gt 0) { $a['ubatch-size'] = [int]$Plan.ubatch; $a['batch-size'] = [int]$Plan.ubatch }
     else { $a['ubatch-size'] = $null; $a['batch-size'] = $null }
+    if ($Plan.PSObject.Properties['moeCacheMiB'] -and [int]$Plan.moeCacheMiB -gt 0) { $a['moe-cache-mib'] = [int]$Plan.moeCacheMiB; $a['moe-cache-cpu-share'] = [double]$Plan.moeCacheShare }
+    else { $a['moe-cache-mib'] = $null; $a['moe-cache-cpu-share'] = $null }
+    # several slots share one context: a request alone has the whole window, and a slot that
+    # waits is saved to main memory when another one starts (needs the cache in main memory)
+    if ($Plan.PSObject.Properties['slots'] -and [int]$Plan.slots -gt 1) { $a['parallel'] = [int]$Plan.slots; $a['kv-unified'] = $true }
+    else { $a['parallel'] = $null; $a['kv-unified'] = $null }
     return $a
 }
 

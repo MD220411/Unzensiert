@@ -246,6 +246,8 @@
     "thinkingShown": "The model's thinking is now shown.",
     "thinkingHidden": "The model's thinking is now hidden.",
     "unknownCommand": "Unknown command /{0} – /help shows them all.",
+    "updateLooking": "Looking for a new release on GitHub …",
+    "updateRestart": "Unzensiert starts again in its new version, with this conversation …",
     "noGpus": "llama.cpp sees no graphics card; the models run on the processor.",
     "chooseGpus": "Numbers such as 1 2, or all (Enter = keep)",
     "unknownGpu": "Not a card of the list: {0} – /gpu shows them.",
@@ -284,6 +286,7 @@
       ["/forget", "delete the saved copy of this conversation now and save nothing more of it"],
       ["/think", "show or hide the model's thinking"],
       ["/init", "the model writes an AGENTS.md for the project"],
+      ["/update", "install a new release now, also when automatic updates are off; then on with this conversation"],
       ["/exit", "quit"]
     ]
   },

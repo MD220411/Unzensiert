@@ -158,8 +158,8 @@ changes the file ([security.md](security.md)).
   `machine.json` stays). Only published releases count, and only when they are signed with the
   release key ([security.md](security.md#signed-releases)); never the working state of `main`.
   Switch off: `unzensiert --updates off`, back on: `--updates on`; the installer asks once.
-  Look right now: `unzensiert --update`. Details: [unzensiert.md](unzensiert.md), section
-  "Automatic updates".
+  Install right now: `/update` in the session or `unzensiert --update`, also when automatic
+  updates are off. Details: [unzensiert.md](unzensiert.md#automatic-updates).
 - **Run the one-liner** again. It gets the newest signed release (with git the signed commit,
   otherwise the signed ZIP over the folder, `machine.json` stays) and starts the installer, which
   only adds what is new. If files in the program folder were changed by hand, it does not update

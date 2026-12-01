@@ -58,7 +58,7 @@ file ([setup.md](setup.md)).
 | `modelsMax` | `3` | At most this many models loaded at the same time |
 | `memoryMarginMiB` | `512` | Before loading a model the server unloads unused models until the new one fits and this much memory stays free per card |
 | `startTimeoutSeconds` | `60` | How long the scripts wait for the server to start |
-| `loadTimeoutSeconds` | `300` | How long test and benchmark wait for a model to load |
+| `loadTimeoutSeconds` | `300` | How long test, benchmark and planner wait for a model to load. If its process ends before (for example a card out of memory), they stop at once and name the first error of that process from the server log. |
 
 If the address is different here, change it in `config\continue.config.yaml` as well.
 

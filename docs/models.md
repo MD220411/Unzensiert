@@ -54,7 +54,8 @@ more; `-List` shows what is installed.
 - **No split across particular cards in this file.** The planner computes the distribution
   over the cards of a computer (`tensor-split`, `device`, `mmproj-device`, `gpu-layers`,
   `n-cpu-moe`, context; with weights in main memory also `ubatch-size` and `batch-size`, with
-  a draft model of its own `spec-draft-device`) and writes it into `config\machine.json` under
+  experts in main memory perhaps `moe-cache-mib` and `moe-cache-cpu-share`, with a draft model
+  of its own `spec-draft-device`) and writes it into `config\machine.json` under
   `models.<profile>.args` ([planner.md](planner.md)). Without a plan llama.cpp distributes the
   model itself (`--fit`, the default).
 
@@ -71,7 +72,7 @@ the development computer (RTX 5070 Ti + RTX 3060).
 | `gpu-layers` | `999` (development computer) | All layers onto the graphics cards. Without it `--fit` decides. |
 | `flash-attn` | `on` | Faster attention, less memory |
 | `cache-type-k`, `cache-type-v` | `q8_0` | Context cache in 8 bits: about half the memory for the context |
-| `parallel` | `1` | One request at a time. Every further slot shares the context window. |
+| `parallel` | `1` | One request at a time. The planner gives agent models up to `agentSlots` slots with one shared context (`kv-unified`), for helpers that run at the same time ([planner.md](planner.md#the-computation)). |
 | `jinja` | `true` | Evaluate the chat template of the model; needed for tool calls |
 | `ctx-size` | `131072` | Context window in tokens. At least 64k for the agents; with 128k the long task no longer breaks off. In a session of `claude-local` the smallest window of the profiles in the model choice counts. |
 | `tensor-split` | `70,30` (development computer) | Share of the model for RTX 5070 Ti and RTX 3060. The more lies on the faster card, the faster. Without it `--fit` distributes. |
@@ -80,6 +81,7 @@ the development computer (RTX 5070 Ti + RTX 3060).
 | `spec-draft-n-max` | `4` | How many tokens the model drafts ahead |
 | `spec-draft-model` | file name in `modelsDir` (`local-next`) | MTP head in a file of its own instead of inside the model, looked for in the model folder like `mmproj`; the planner puts it on the fastest card (`spec-draft-device`, `spec-draft-ngl`) |
 | `ubatch-size`, `batch-size` | `2048` (only when weights stay in main memory) | Tokens read per step. Computed by the planner: the cards fetch weights that lie in main memory once per step, so larger steps read the prompt faster ([planner.md](planner.md)) |
+| `moe-cache-mib`, `moe-cache-cpu-share` | `7680`, `0.9` (`local-fast` on the RTX 5070 Ti alone) | Every expert stays in main memory, the ones used most are kept on the cards in a cache of this size; of the others the processor computes this share. Set by the planner only when it measured that faster (`local-fast` 113 instead of 79 tokens/s writing, [planner.md](planner.md)) |
 | `lazy-mode` | `on` (`local-next`) | The n-gram table of Qwen 3.8 Flash-Next stays on the disk and is read row by row when needed (as the profile describes it; not checked here) |
 | `chat-template-file` | `templates\qwen3.6-agent.jinja`, `templates\qwen3.8-agent.jinja` | Own chat template, path relative to `config\`, see below |
 | `mmproj` | file name in `modelsDir` | Image encoder of the model, see "Images" |

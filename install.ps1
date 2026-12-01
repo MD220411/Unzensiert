@@ -96,8 +96,9 @@
             Write-Host "Unzensiert: program files ($ref, signed) go to $app" -ForegroundColor Cyan
             $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($git -and ((Test-Path (Join-Path $app '.git')) -or -not (Test-Path $app))) {
-                # git without programs of the repository
-                $g = @('-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '-C', $app)
+                # git without programs of the repository; also on a folder an earlier run "as
+                # administrator" left to the Administrators group (git: "dubious ownership")
+                $g = @('-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '-c', 'safe.directory=*', '-C', $app)
                 $fresh = -not (Test-Path $app)
                 $update = $true
                 if ($fresh) {

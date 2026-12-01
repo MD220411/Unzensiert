@@ -1,8 +1,10 @@
 {
-  "_comment": "Automatic updates of the program files (scripts\\lib\\Update.ps1, docs\\setup.md). Only releases published on GitHub count, never the work in progress on main. A machine switches them off in config\\machine.json: \"updates\": { \"enabled\": false }, or with: unzensiert --updates off",
+  "_comment": "Automatic updates of the program files (scripts\\lib\\Update.ps1, docs\\setup.md). Only releases published on GitHub count, never the work in progress on main. A machine switches them off in config\\machine.json: \"updates\": { \"enabled\": false }, or with: unzensiert --updates off. checkHours: how often the start asks GitHub; retryMinutes: when it asks again after GitHub gave no answer; timeoutSeconds: how long the start waits for GitHub, forceTimeoutSeconds: how long /update and unzensiert --update wait.",
 
   "enabled": true,
   "repository": "MD220411/Unzensiert",
   "checkHours": 24,
-  "timeoutSeconds": 4
+  "retryMinutes": 60,
+  "timeoutSeconds": 4,
+  "forceTimeoutSeconds": 30
 }

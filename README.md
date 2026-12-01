@@ -94,7 +94,8 @@ answer with a number key, approve the plan with `y`.
 
 **Updates.** `unzensiert` looks for a new release at most once a day and installs it (only
 published releases, never work in progress). Switch it off with `unzensiert --updates off`,
-look right now with `unzensiert --update`. **Update by hand:** run the install line again.
+install right now with `/update` in the session (or `unzensiert --update`), also when automatic
+updates are off. **Update by hand:** run the install line again.
 **Remove:** double-click **Uninstall.cmd**; it asks before deleting anything and leaves
 Claude Code and Git in place.
 
@@ -189,6 +190,7 @@ In a terminal (also the one in VS Code) in your project folder. All details:
 | `/gpu` | choose the graphics cards the models may use (`/gpu 2`, `/gpu 1 2`, `/gpu all`); how much goes on which card the planner works out again |
 | `/undo` | take back the file changes of the last request, also those of its commands |
 | `/forget` | delete the saved copy of this conversation now and save nothing more of it |
+| `/update` | install a new release now, then go on with this conversation in the new version |
 | `/compact`, `/clear`, `/resume`, `/status`, `/think`, `/init`, `/help`, `/exit` | summarise, start over, continue, state, show thinking, let it write an `AGENTS.md`, help, quit |
 
 Workflows with fixed steps:
@@ -311,7 +313,7 @@ installer chooses (suggestion: `claude-local` on the drive with the most room).
 | [docs/unzensiert.md](docs/unzensiert.md) | the agent: operation, keys, commands, rights, tools, planning (task list, questions, plan mode), research on the web, co-author of commits, context, saved conversations, one-off runs, automatic updates |
 | [docs/style.md](docs/style.md) | the look: "Breakout" (colourful, pictures and a wall of characters) or "Night Shift" (calm); shell, terminal of Unzensiert, status line, colour themes for `claude` and `claude-local`, switching the style |
 | [docs/setup.md](docs/setup.md) | the installer step by step, hardware tiers, updating, uninstalling, values of the computer (`machine.json`), overview of the configuration files |
-| [docs/planner.md](docs/planner.md) | planner: memory and speed computation, calibration, search for the fastest layout, measured variants when weights stay in main memory, cache of earlier conversations in main memory, measurements, limits |
+| [docs/planner.md](docs/planner.md) | planner: memory and speed computation, calibration, search for the fastest layout, measured variants when weights stay in main memory, the expert cache, cards that are gone, cache of earlier conversations in main memory, measurements, limits |
 | [docs/security.md](docs/security.md) | protecting your own computer: key for the server, trust in a folder, guard before every tool call, what runs without a question, the question before a call, web access, saved conversations, git note, check scripts |
 | [docs/agent.md](docs/agent.md) | settings of both agents, working rules, closing check, second look, workflows; `claude-local` (Claude Code for comparison) |
 | [docs/projects.md](docs/projects.md) | a new project from the template, check command, facts with sources compared against documentation and code, way of working |

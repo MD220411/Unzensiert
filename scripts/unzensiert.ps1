@@ -18,7 +18,7 @@
 #                                         folder in this run without asking (docs\security.md)
 #   unzensiert -OnExit keep               unload, stop or keep (default: "onExit" in agent.json)
 #   unzensiert --version | --help
-#   unzensiert --update                   look for a new release now and install it
+#   unzensiert --update                   install a new release now (inside: /update)
 #   unzensiert --updates on|off           automatic updates on this machine
 #
 # No param() block on purpose, like claude-local: PowerShell would take -p and the flags of
@@ -111,6 +111,11 @@ if ($trusted -eq 'limited' -and -not $script:Ui.on) {
 }
 
 if (-not (Test-ServerUp)) {
+    # the llama.cpp build a new version names, when its download after the update failed
+    if (-not (Test-Path (Get-ServerConfig).exe)) {
+        Write-LaunchNote "llama.cpp $((Get-ServerConfig).build) is missing, installing it ..."
+        & (Get-SystemProgram 'powershell') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Install-LlamaCpp.ps1') | ForEach-Object { Write-LaunchNote "  $_" }
+    }
     if ($script:Ui.on) { Write-UiNote (Get-UiText 'notes.serverStarting') 'warn' }
     else { Write-LaunchNote 'llama-server is not running, starting it ...' }
     foreach ($line in @(Start-Server)) { if ($line) { if ($script:Ui.on) { Write-UiNote ([string]$line) } else { Write-LaunchNote ([string]$line) } } }
@@ -197,16 +202,27 @@ try {
     Start-AgentRepl $session ($positional -join ' ')
 } finally {
     Remove-ForgottenSession $session
-    $closing = Complete-AgentSession $opt.onExit $sessionModels
+    # after /update the new version goes on at once: the models stay loaded, no farewell
+    $restart = [bool]$session.restartAfterUpdate
+    $onExit = $opt.onExit
+    if ($restart) { $onExit = 'keep' }
+    $closing = Complete-AgentSession $onExit $sessionModels
     if ($script:Ui.on) {
-        Write-UiFarewell $session $sessionStart $closing
+        if (-not $restart) { Write-UiFarewell $session $sessionStart $closing }
         Exit-AgentUi
     }
     [Console]::OutputEncoding = $savedEncoding
     Exit-LocalLook
-    if (-not $script:Ui.on) {
+    if (-not $script:Ui.on -and -not $restart) {
         Get-LocalLookFarewell $sessionStart
         "unzensiert: $closing"
     }
+}
+if ($restart) {
+    # /update installed a new release: its files go on with this conversation (once)
+    $env:UNZENSIERT_UPDATED = '1'
+    $again = @(Get-UpdateRestartArguments $session $opt)
+    & (Get-SystemProgram 'powershell') -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @again
+    exit $LASTEXITCODE
 }
 exit 0

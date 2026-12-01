@@ -129,6 +129,80 @@
         "min-p": 0
       }
     },
+    "local-coder-iq3": {
+      "description": "Like local-coder, but quantised IQ3_M with an importance matrix (mradermacher, made from the same model with its MTP layer), 12.8 instead of 17.2 GB: nearly all of it fits on one 16 GB card. Comparison profile for the benchmark (R3 of the roadmap).",
+      "role": "compare",
+      "file": "qwen3.6-27b-heretic-v2-i1-IQ3_M-mtp.gguf",
+      "download": {
+        "repo": "mradermacher/Qwen3.6-27B-uncensored-heretic-v2-Native-MTP-Preserved-i1-GGUF",
+        "revision": "1dfe24be0a6c134cdea737768bc30f9cf9196d31",
+        "files": [
+          {
+            "name": "qwen3.6-27b-heretic-v2-i1-IQ3_M-mtp.gguf",
+            "source": "Qwen3.6-27B-uncensored-heretic-v2-Native-MTP-Preserved.i1-IQ3_M.gguf",
+            "size": 12768335296,
+            "sha256": "ccc366ca29e72426e1c266e6c3819676ffa0d31d20ae3ac1a1fb3e8175e4f377"
+          },
+          {
+            "name": "qwen3.6-27b-mmproj-BF16.gguf",
+            "source": "Qwen3.6-27B-mmproj-BF16.gguf",
+            "repo": "llmfan46/Qwen3.6-27B-uncensored-heretic-v2-Native-MTP-Preserved-GGUF",
+            "revision": "a6b6a6d9385fe7850644e56bfdc93a04a6cb2ee8",
+            "size": 931146048,
+            "sha256": "c5c8c41da6d155a61edd21b7e3aa50b6ef77f122d502d36afe4a4d5c3e494d4f"
+          }
+        ]
+      },
+      "args": {
+        "mmproj": "qwen3.6-27b-mmproj-BF16.gguf",
+        "image-min-tokens": 256,
+        "ctx-size": 131072,
+        "spec-type": "draft-mtp",
+        "spec-draft-n-max": 4,
+        "chat-template-file": "templates\\qwen3.6-agent.jinja",
+        "temp": 0.6,
+        "top-k": 20,
+        "top-p": 0.95,
+        "min-p": 0
+      }
+    },
+    "local-coder-q3": {
+      "description": "Like local-coder, but quantised Q3_K_M with an importance matrix (mradermacher, made from the same model with its MTP layer), 13.5 instead of 17.2 GB. Comparison profile for the benchmark (R3 of the roadmap).",
+      "role": "compare",
+      "file": "qwen3.6-27b-heretic-v2-i1-Q3_K_M-mtp.gguf",
+      "download": {
+        "repo": "mradermacher/Qwen3.6-27B-uncensored-heretic-v2-Native-MTP-Preserved-i1-GGUF",
+        "revision": "1dfe24be0a6c134cdea737768bc30f9cf9196d31",
+        "files": [
+          {
+            "name": "qwen3.6-27b-heretic-v2-i1-Q3_K_M-mtp.gguf",
+            "source": "Qwen3.6-27B-uncensored-heretic-v2-Native-MTP-Preserved.i1-Q3_K_M.gguf",
+            "size": 13500741056,
+            "sha256": "8558ffbc649cacc3bf584d80e78802256615c75eebd5379cdb33bbea2a0d119a"
+          },
+          {
+            "name": "qwen3.6-27b-mmproj-BF16.gguf",
+            "source": "Qwen3.6-27B-mmproj-BF16.gguf",
+            "repo": "llmfan46/Qwen3.6-27B-uncensored-heretic-v2-Native-MTP-Preserved-GGUF",
+            "revision": "a6b6a6d9385fe7850644e56bfdc93a04a6cb2ee8",
+            "size": 931146048,
+            "sha256": "c5c8c41da6d155a61edd21b7e3aa50b6ef77f122d502d36afe4a4d5c3e494d4f"
+          }
+        ]
+      },
+      "args": {
+        "mmproj": "qwen3.6-27b-mmproj-BF16.gguf",
+        "image-min-tokens": 256,
+        "ctx-size": 131072,
+        "spec-type": "draft-mtp",
+        "spec-draft-n-max": 4,
+        "chat-template-file": "templates\\qwen3.6-agent.jinja",
+        "temp": 0.6,
+        "top-k": 20,
+        "top-p": 0.95,
+        "min-p": 0
+      }
+    },
     "local-coder-q5": {
       "description": "Like local-coder, but quantised Q5_K_M instead of Q4_K_M. Comparison profile for the benchmark.",
       "role": "compare",

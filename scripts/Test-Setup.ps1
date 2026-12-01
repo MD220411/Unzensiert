@@ -65,6 +65,17 @@ $who = ''
 try { $who = Get-ServerImpostor } catch { $who = "the check failed: $($_.Exception.Message)" }
 Assert-That (-not $who) "port $($server.port): nothing but llama-server of the install folder listens there $who"
 
+# a model whose process gave up loading: the first error of that process, not of another one
+$esc = [char]27
+$logLines = @(
+    "[  111] 0.00.100.000 ${esc}[31mE ${esc}[0mload: an older error of another process",
+    "[61989] 0.05.470.939 ${esc}[31mE ${esc}[0mggml_backend_cuda_buffer_type_alloc_buffer: allocating 1250.08 MiB on device 1: cudaMalloc failed: out of memory",
+    '[61989] 0.05.470.946 E ggml_gallocr_reserve_n_impl: failed to allocate CUDA1 buffer of size 1310802432',
+    '[61989] 0.05.533.864 E srv  server_run_i: exiting due to model loading error',
+    '0.08.019.758 I srv           run: instance name=local-coder exited with status 1')
+Assert-That ((Get-LoadErrorLine $logLines) -ceq 'allocating 1250.08 MiB on device 1: cudaMalloc failed: out of memory') 'a failed load names the first error of its process'
+Assert-That ((Get-LoadErrorLine @($logLines[0], $logLines[4])) -eq '') 'no failed load in the log: no error named'
+
 # --- 3b. signed releases (lib\Signature.ps1) ----------------------------------------------------
 $releaseKeys = @(Get-ReleaseKeys)
 Assert-That ($releaseKeys.Count -gt 0) 'release-keys.json: at least one release key (scripts\New-ReleaseKey.ps1)'
@@ -133,6 +144,8 @@ $ctxList = @($pcfg.ctxCandidates | ForEach-Object { [int]$_ })
 Assert-That ($ctxList.Count -gt 0 -and @($ctxList | Where-Object { $_ -lt 4096 }).Count -eq 0 -and [int]$pcfg.minCtx -le ($ctxList | Measure-Object -Maximum).Maximum) 'planner.json: context sizes of at least 4096, minCtx not above the largest'
 Assert-That ([double]$pcfg.speedTolerance -ge 0 -and [double]$pcfg.speedTolerance -lt 1 -and [double]$pcfg.reserveMiB -ge 0 -and [double]$pcfg.mtpReserveMiB -ge 0) 'planner.json: tolerance between 0 and 1, reserves not negative'
 Assert-That ($pcfg.PSObject.Properties['cacheRamMaxGiB'] -and [double]$pcfg.cacheRamMaxGiB -ge 0) 'planner.json: upper limit of the conversation cache in main memory (cacheRamMaxGiB) set, not negative'
+$mc = $pcfg.moeCache
+Assert-That ($mc -and [double]$mc.cpuShare -ge 0 -and [double]$mc.cpuShare -le 1 -and [double]$mc.minMiB -ge 256 -and [int]$mc.measureRuns -ge 1) 'planner.json: expert cache (moeCache) with a share of the processor from 0 to 1, a smallest cache of at least 256 MiB and at least one measured answer'
 if (Test-Path $server.exe) {
     foreach ($tool in 'llama-fit-params', 'llama-bench') { Assert-That (Test-Path (Get-LlamaTool $tool)) "llama.cpp brings $tool.exe (needed by the planner)" }
 }

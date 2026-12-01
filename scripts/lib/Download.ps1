@@ -63,7 +63,9 @@ function Save-VerifiedDownload([string]$Url, [string]$Target, [long]$Size, [stri
 function Get-ModelFiles([string]$Name) {
     # The files a profile needs, from its "download" entry in config\models.json:
     #   name (file in the models folder), path (full path), url, size, sha256
-    # A "download" that is just a profile name means: the same files as that profile.
+    # A "download" that is just a profile name means: the same files as that profile. A file
+    # may name a repository and revision of its own ("repo", "revision"), for example the image
+    # encoder of the original model next to a quantisation from someone else.
     $model = Get-ModelProfile $Name
     $download = $model.download
     $seen = @($Name)
@@ -75,10 +77,13 @@ function Get-ModelFiles([string]$Name) {
     if (-not $download) { return @() }
     $modelsDir = (Get-ServerConfig).modelsDir
     return @($download.files | ForEach-Object {
+            $repo = [string]$download.repo
+            $revision = [string]$download.revision
+            if ($_.PSObject.Properties['repo'] -and $_.repo) { $repo = [string]$_.repo; $revision = [string]$_.revision }
             [pscustomobject]@{
                 name   = [string]$_.name
                 path   = Join-Path $modelsDir ([string]$_.name)
-                url    = "https://huggingface.co/$($download.repo)/resolve/$($download.revision)/$($_.source)"
+                url    = "https://huggingface.co/$repo/resolve/$revision/$($_.source)"
                 size   = [long]$_.size
                 sha256 = [string]$_.sha256
             }

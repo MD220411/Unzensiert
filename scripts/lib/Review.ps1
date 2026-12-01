@@ -206,7 +206,8 @@ function Invoke-Review([string]$Folder, [string]$Task, [string]$Model, [int]$Min
     $request = New-ReviewRequest $Folder $Task $change ([int]$cfg.maxFileChars)
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
-        Start-Server
+        # its notes are for the start of a session, not part of the result
+        $null = Start-Server
         $text = Invoke-ReviewModel $Model $instructions $request ([int]$cfg.maxTokens) ([int]$cfg.timeoutSeconds)
         $found = ConvertFrom-ReviewAnswer $text
         $result.errors = $found.errors

@@ -47,7 +47,7 @@ a wrong result are mistakes of the model that also happened with Claude Code.
 | `unzensiert --trust` | use the instructions, the check command and the git programs of this folder without the question about [trust](security.md#trust-in-a-folder), for this run; only for folders whose content you know |
 | `unzensiert -OnExit keep` | keep the models loaded after the end (`unload`, `stop`, `keep`) |
 | `unzensiert --version`, `--help` | version, help |
-| `unzensiert --update` | look for a new release now and bring it in |
+| `unzensiert --update` | look for a new release now and bring it in, like `/update` in the session |
 | `unzensiert --updates on` / `off` | switch automatic updates on this computer on or off |
 
 The server starts along when needed, the model loads with the first request. When the last
@@ -78,6 +78,7 @@ session ends, the models are unloaded as with `claude-local` (`onExit` in
 | `/forget` | delete the saved copy of this conversation now and save nothing more of it ([below](#saved-conversations)) |
 | `/think` | show the model's thinking or only its length |
 | `/init` | the model writes an `AGENTS.md` for the project |
+| `/update` | install a new release now, also when automatic updates are off; then Unzensiert starts again in the new version with this conversation ([below](#automatic-updates)) |
 | `/feature`, `/bugfix`, `/review` (also `/local:feature` etc.) | workflows from `config\workflows\commands\` ([agent.md](agent.md)) |
 | `/exit` | quit |
 
@@ -514,7 +515,10 @@ value in `config\machine.json` under `"unzensiert"`.
 
 New versions appear as releases on GitHub (tag `vX.Y.Z`; the file `VERSION` in the project
 names its own). At start in a terminal `unzensiert` looks at most every `checkHours` hours (24)
-(`config\updates.json`, time limit `timeoutSeconds`). If a newer release is there and its
+(`config\updates.json`, time limit `timeoutSeconds`, 4 s); when GitHub gives no answer it looks
+again after `retryMinutes` (60). It asks the interface of GitHub first and, when that does not
+answer (it takes 60 questions an hour per network address; a school network or a proxy may block
+it), the page of the newest release on github.com. If a newer release is there and its
 `release.json` is signed with a release key of `config\release-keys.json`
 ([security.md](security.md#signed-releases)), it gets the program files – with git the tag,
 checked against the signed commit and tree, otherwise the signed ZIP of the release, checked
@@ -525,12 +529,22 @@ signature is not installed; the start says so.
 
 - **Switching off:** `unzensiert --updates off` (then noted in `config\machine.json` under
   `"updates"`), on again with `--updates on`. The installer asks once.
-- **By hand:** `unzensiert --update` looks right away, even when automatic updates are off;
-  the install line from the README does it as well.
-- **Never touched** is a folder in which program files were changed by hand, and a full git
-  clone that is not on a release (a development folder). Only copies of the installer
-  (shallow clones, ZIP) and clones on a release tag are updated. The state of `main` between
-  two releases never comes automatically.
+- **Right now:** `/update` in the session, or `unzensiert --update` at the prompt, looks at once
+  (waiting up to `forceTimeoutSeconds`, 30 s) and installs, even when automatic updates are off
+  and over program files changed by hand in a copy of the installer: those are kept first in
+  `<installRoot>\update-backup\<time>\`. It says why when it cannot (GitHub's answer, git, the
+  signature). After `/update` Unzensiert starts again in the new version and goes on with the
+  same conversation, model and rights. The install line from the README updates as well.
+- **A program folder of another account:** the installer started in a PowerShell "as
+  administrator" leaves a folder of the Administrators group, which git refuses in a normal
+  window ("dubious ownership"). The updater allows exactly this folder for its own git calls
+  (`safe.directory` for that call only, nothing is written), so such copies update too.
+- **A missing llama.cpp build** (its download after an update failed) is installed at the next
+  start before the server starts.
+- **Never touched** is a full git clone that is not on a release (a development folder), not
+  even by `/update`; the automatic update also leaves a folder in which program files were
+  changed by hand. Only copies of the installer (shallow clones, ZIP) and clones on a release
+  tag are updated. The state of `main` between two releases never comes automatically.
 
 ## Limits
 

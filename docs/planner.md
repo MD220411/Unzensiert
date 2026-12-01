@@ -108,16 +108,70 @@ Measured with Qwen 3.8 Flash-Next (experts of 36 of 48 layers in main memory, RT
 
 In the server with 128k context and MTP the third variant gave 26.7 instead of 22.4 tok/s
 writing and 590 instead of 121 tok/s reading 26,000 tokens. A plan with all weights on the
-cards (`local-coder`) is not touched. A draft model of its own (an MTP head in a file of its own,
+cards (`local-coder`) is not touched.
+
+**Experts in main memory: the expert cache.** llama.cpp can keep the experts used most on the
+cards while all of them stay in main memory (`--moe-cache-mib`); of the experts not cached the
+processor computes a share (`--moe-cache-cpu-share`), the rest is copied to the card. When the
+plan taken so far keeps experts in main memory, the planner builds one more variant: every
+expert in main memory, every layer still on the cards, and the room this frees there as cache
+(llama.cpp splits it over the cards like the layers, so the fullest card decides; at least
+`moeCache.minMiB`). `llama-bench` has no option for the cache, so the plan so far and this
+variant are measured through the server, with MTP as the model runs later: four answers of
+400 tokens after one that warms up (median) and reading about 26,000 tokens, about a minute
+each. The one with the least time per written token is taken, as above.
+
+Measured with `local-fast` on the RTX 5070 Ti alone (2026-11-30, 128k, batch 2,048, six answers
+each, median of the last five):
+
+| Variant | Writing | Reading 26,000 tokens |
+|---|---|---|
+| experts of 24 layers in main memory (as computed) | 83 tok/s | 1,660 tok/s |
+| every expert there, 8,200 MiB cached, share 0 | 111 tok/s | 1,450 tok/s |
+| every expert there, 8,200 MiB cached, share 0.9 | 126 tok/s | 1,455 tok/s |
+| every expert there, 8,600 MiB cached, share 0.9 | 132 tok/s | 1,490 tok/s (card at 15.1 of 16 GB, too close) |
+
+The first answer of a model just loaded is far slower (4.8 tok/s once): weights come from the
+disk and the cache fills. Reports of others go both ways (a model of 256 experts became slower
+with the cache on an 8 GB card), hence the measurement on every computer. A draft model of its own (an MTP head in a file of its own,
 `spec-draft-model`) always goes to the fastest card; the MTP layer inside the model stays on
 the card with the last layers.
+
+**Slots: several requests at the same time.** An agent model can serve the author and its
+helpers at once (several reviewers of the second look, a tester, parallel attempts):
+`llama-server --parallel N` with one context shared by all slots (`--kv-unified`). A request
+that runs alone has the whole window. A slot that waits is saved to main memory when another
+one starts (`--cache-idle-slots`, on by default, needs the cache in main memory). Each further
+slot costs memory: its state, which `llama-fit-params` counts with `-np`, and, for models that
+guess ahead with MTP, buffers of its own on every card with layers, which the estimate leaves
+out (`mtpSlotMiBPerKEmbd` per 1,024 of the model width). `llama-fit-params` does not know
+`--kv-unified` and gives every slot only its share of the context, so its compute buffers
+are too small; the planner takes those of one slot. It plans the model with one slot first,
+then with `agentSlots` down to 2, and takes the most slots that keep the context of the plan
+with one slot and are at most `slotSpeedTolerance` slower. Other roles (the completion model)
+keep one slot.
+
+Measured with `local-coder` on RTX 5070 Ti + RTX 3060 (2026-12-01, MTP, 128k shared):
+
+| Slots | Memory after loading | One request alone | Requests at once: writing together |
+|---|---|---|---|
+| 1 | 14.9 + 10.2 GB | 67 to 71 tok/s | 1: 61 to 73 tok/s |
+| 2 | 15.5 + 10.6 GB | 70 to 73 tok/s | 2: 99 to 107 tok/s |
+| 3 | 15.9 + 10.9 GB | 67 tok/s | |
+| 4 | | | 4: 138 to 151 tok/s, llama.cpp gave up pipeline parallelism |
+
+An author of 63,000 tokens came back after three helpers of 21,000 tokens each in 2.9 s with 26
+tokens read anew. Two requests that together needed more than the context both finished: the
+server cleared the slot that was done.
 
 **Result.** In `config\machine.json` under `models.<profile>.args`: `ctx-size`,
 `gpu-layers`, `device` (slowest card first, or fastest first when measured faster),
 `tensor-split` (units per card; the output layer counts as one unit), `n-cpu-moe`,
 `mmproj-device` or `mmproj-offload: false`, `cache-ram`, `ubatch-size` and `batch-size` (only
-with weights in main memory), `spec-draft-device` and `spec-draft-ngl` (only with a draft
-model of its own), and `fit: off` so that llama.cpp moves nothing any more. Next to it
+with weights in main memory), `moe-cache-mib` and `moe-cache-cpu-share` (only with the expert
+cache), `spec-draft-device` and `spec-draft-ngl` (only with a draft model of its own),
+`parallel` and `kv-unified` (only with more than one slot), and
+`fit: off` so that llama.cpp moves nothing any more. Next to it
 `plans.<profile>` (prediction, the variant taken with its measured speeds, measured speed of
 the test) and `calibration.<profile>` (the measuring runs).
 
@@ -158,6 +212,14 @@ not planned yet are then placed by llama.cpp on the chosen cards.
   onto the chosen cards; a comment in `models.ini` says so. An id that no card has any more
   (another llama.cpp package) is ignored; if none of the chosen cards is there, every card is
   used.
+- **A card that is gone** (taken out, another llama.cpp package): `llama-server` refuses a
+  `--device` it does not know, and the model does not load (measured 2026-11-30, after the
+  RTX 3060 was taken out). So the server asks llama.cpp for its cards at every start (about a
+  second); a model whose plan names a card that is not listed loses the options of the plan
+  and llama.cpp fits it onto the cards that are there, as with `/gpu`. For an agent model
+  `unzensiert` and `claude-local` say so at the start; `Plan-Models.ps1` lists the models of
+  other roles still planned for such a card. When llama.cpp lists no card at all (it could also
+  be a failed listing), nothing is changed.
 - **The installer** counts only the chosen cards when it suggests a model.
 
 Measured on the development computer (2026-11-21), `/gpu 2` (only the RTX 3060): the three
@@ -220,6 +282,13 @@ choice.
   to it and back at each of these layers. The main memory value of a MoE model comes from a
   run on the processor only, where it is limited by computing. The choice of the context can
   therefore be off; the variants above are measured, not predicted.
+- **`-Verify` measures the first answer.** `Test-Model.ps1` writes one answer right after the
+  model was loaded; with the expert cache that is the answer in which the cache fills (74
+  tok/s for `local-fast` on 2026-11-30, the planner measured 113 after it). The planner's
+  own figures (`servedWriting` in `plans`) are the ones to compare.
+- **The expert cache uses only the cards that hold layers.** With every expert in main memory
+  the layers may fit on the fastest card alone; a second card then gets neither layers nor
+  cache. Not measured on two cards.
 - **The formula knows no context depth.** In a long conversation every token also reads the
   context cache; the prediction applies to a short conversation.
 - **Untested:** real computers with other cards, AMD and Intel through Vulkan (the
@@ -231,6 +300,9 @@ choice.
 |---|---|---|
 | `reserveMiB` | `1024` | kept free per card, see above |
 | `mtpReserveMiB` | `1408` | addition for MTP drafting on the card with the last layers |
+| `mtpSlotMiBPerKEmbd` | `88` | addition for MTP drafting per further slot and card with layers, per 1,024 of the model width, see "Slots" |
+| `agentSlots` | `3` | requests an agent model serves at the same time at most, see "Slots"; `1` = one at a time |
+| `slotSpeedTolerance` | `0.05` | this much slower (predicted) a plan with more slots may be than one with one slot |
 | `ramReserveGiB` | `6` | main memory for Windows and other programs |
 | `cacheRamMaxGiB` | `32` | upper limit of the cache of earlier conversations per model, see "Cache of earlier conversations" |
 | `mmprojExtraMiB` | `256` | compute buffer of the image encoder |
@@ -238,6 +310,7 @@ choice.
 | `minCtx` | `65536` | smaller only when nothing else fits |
 | `speedTolerance` | `0.15` | this much slower a larger context may be |
 | `hostUbatch` | `2048` | batch size tried for reading when weights are in main memory, see "Weights in main memory"; `0` = never |
+| `moeCache` | `cpuShare 0.9, minMiB 2048, measureRuns 4` | the expert cache variant, see "Experts in main memory: the expert cache" |
 | `readPerWrittenToken` | `2.2` | tokens read per token written when the measured variants are compared |
 | `bench` | `tokens 32, repetitions 2, cpuTokens 12, promptTokens 2048` | measuring runs of the calibration and of the variants |
 

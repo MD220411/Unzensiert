@@ -237,8 +237,9 @@ function Get-ModelProfile([string]$Name) {
 }
 
 function Test-ModelInstalled([string]$Name) {
-    # True if the model file of a profile is in the models folder.
-    try { return (Test-Path (Get-ModelProfile $Name).path) } catch { return $false }
+    # True if the model file of a profile is in the models folder. A profile only in
+    # machine.json without a file (one a newer release renamed) has the folder as its path.
+    try { return (Test-Path -LiteralPath (Get-ModelProfile $Name).path -PathType Leaf) } catch { return $false }
 }
 
 function Get-InstalledModelNames {
